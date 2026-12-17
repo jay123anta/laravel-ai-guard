@@ -16,6 +16,7 @@ use JayAnta\AiGuard\Services\PromptInjectionDetector;
 use JayAnta\AiGuard\Services\RequestFingerprinter;
 use JayAnta\AiGuard\Services\ResponseScanner;
 use JayAnta\AiGuard\Services\RobotsTxtEnforcer;
+use JayAnta\AiGuard\Support\Mode;
 use JayAnta\AiGuard\Support\RequestVerdict;
 use JayAnta\AiGuard\Support\ThreatLogger;
 
@@ -212,15 +213,15 @@ class AiGuardMiddleware
 
     private function determineAction(array $result, array $config): string
     {
-        $mode = $config['mode'] ?? 'log_only';
+        $mode = Mode::current($config);
         $threshold = $config['confidence_threshold'] ?? 70;
         $score = $result['confidence_score'];
 
-        if ($mode === 'block' && $score >= $threshold) {
+        if ($mode === Mode::BLOCK && $score >= $threshold) {
             return 'blocked';
         }
 
-        if ($mode === 'rate_limit' && $score >= $threshold) {
+        if ($mode === Mode::RATE_LIMIT && $score >= $threshold) {
             return 'rate_limited';
         }
 

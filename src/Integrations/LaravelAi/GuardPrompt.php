@@ -11,6 +11,7 @@ use JayAnta\AiGuard\Services\PromptInjectionDetector;
 use JayAnta\AiGuard\Services\Redactor;
 use JayAnta\AiGuard\Services\TokenBudget;
 use JayAnta\AiGuard\Services\TopicGuard;
+use JayAnta\AiGuard\Support\Mode;
 use JayAnta\AiGuard\Support\Redaction;
 use JayAnta\AiGuard\Support\ReportsThreats;
 use Laravel\Ai\Gateway\StepResponse;
@@ -49,7 +50,7 @@ class GuardPrompt
      * Per-run state for laravel/ai 1.x, keyed by invocation id: what step 0 found (the
      * reservation, the redaction) is needed again on every later step of the same run.
      *
-     * @var array<string, array{redaction: Redaction|null, original: string|null, reserved: int}>
+     * @var array<string, array{redaction: Redaction|null, original: string|null, reserved: int, reservation: string|null}>
      */
     private array $runs = [];
 
@@ -86,7 +87,7 @@ class GuardPrompt
         $key = $step->invocationId ?? 'run';
 
         if ($step->isFirstStep()) {
-            $state = ['redaction' => null, 'original' => null, 'reserved' => 0];
+            $state = ['redaction' => null, 'original' => null, 'reserved' => 0, 'reservation' => null];
 
             // A fresh prompt ends with the user's message. A run resumed after tool approvals
             // ends with tool results instead: there is no new user text to check or mask.
@@ -94,8 +95,8 @@ class GuardPrompt
             $last = $messages === [] ? null : $messages[array_key_last($messages)];
             if ($last instanceof UserMessage) {
                 $text = (string) $last->content;
-                $state['reserved'] = $this->checkBudget($budget, $subject, $text."\n".$instructions, $tier);
-                $this->checkInput($text);
+                [$state['reserved'], $state['reservation']] = $this->checkBudget($budget, $subject, $text."\n".$instructions, $tier, $step->model);
+                $this->releasingOnFailure($budget, $state['reservation'], fn () => $this->checkInput($text));
 
                 if ($this->redact ?? (bool) ($options['redact'] ?? false)) {
                     $redaction = app(Redactor::class)->redact($text);
@@ -110,7 +111,7 @@ class GuardPrompt
             $this->runs[$key] = $state;
         }
 
-        $state = $this->runs[$key] ?? ['redaction' => null, 'original' => null, 'reserved' => 0];
+        $state = $this->runs[$key] ?? ['redaction' => null, 'original' => null, 'reserved' => 0, 'reservation' => null];
 
         if ($state['redaction'] !== null) {
             $step = $step->withMessages($this->maskMessages($step->messages, (string) $state['original'], $state['redaction']->text));
@@ -118,7 +119,7 @@ class GuardPrompt
 
         $reserved = $step->isFirstStep() ? $state['reserved'] : 0;
         $scan = $this->scanOutput ?? (bool) ($options['scan_output'] ?? true);
-        $result = $next($step);
+        $result = $this->releasingOnFailure($budget, $step->isFirstStep() ? $state['reservation'] : null, fn () => $next($step));
 
         return $result->then(function (StepResponse $response) use ($result, $step, $instructions, $state, $budget, $subject, $tier, $reserved, $scan, $key): void {
             $final = $response->toolCalls === [];
@@ -133,7 +134,12 @@ class GuardPrompt
                 $input = (int) $response->usage->inputTokens ?: $reserved;
                 $output = (int) $response->usage->outputTokens ?: $budget->estimateTokens($text);
 
-                $budget->record($subject, $input, $output, $step->model, $tier, $reserved);
+                // Step 0 settles the run's own reservation by id; a later step (or a resumed run)
+                // reserved nothing, so it is added as new spend without touching any reservation
+                $reservation = $step->isFirstStep() ? $state['reservation'] : null;
+                $reservation === null
+                    ? $budget->recordUnreserved($subject, $input, $output, $step->model, $tier, $reserved)
+                    : $budget->record($subject, $input, $output, $step->model, $tier, $reserved, $reservation);
             }
         });
     }
@@ -193,14 +199,15 @@ class GuardPrompt
         $subject = $budget->subject(auth()->user(), app()->bound('request') ? request()->ip() : null);
         $instructions = (string) $prompt->agent->instructions();
         $reserved = 0;
+        $reservation = null;
         $redaction = null;
 
         // A resumed run (tool approval decisions) carries no new user text, so there is nothing
         // new to check or redact. Its round trip is still metered in afterResponse(): the provider
         // bills the whole prompt again, and the budget counts what the provider reports.
         if (! $prompt->hasApprovalDecisions()) {
-            $reserved = $this->checkBudget($budget, $subject, $prompt->prompt."\n".$instructions, $tier);
-            $this->checkInput($prompt->prompt);
+            [$reserved, $reservation] = $this->checkBudget($budget, $subject, $prompt->prompt."\n".$instructions, $tier, $prompt->model);
+            $this->releasingOnFailure($budget, $reservation, fn () => $this->checkInput($prompt->prompt));
 
             if ($this->redact ?? (bool) ($options['redact'] ?? false)) {
                 $redaction = app(Redactor::class)->redact($prompt->prompt);
@@ -212,19 +219,23 @@ class GuardPrompt
 
         $scan = $this->scanOutput ?? (bool) ($options['scan_output'] ?? true);
 
-        return $next($prompt)->then(function ($response) use ($prompt, $instructions, $redaction, $budget, $subject, $tier, $reserved, $scan): void {
-            $this->afterResponse($response, $prompt, $instructions, $redaction, $budget, $subject, $tier, $reserved, $scan);
+        return $this->releasingOnFailure($budget, $reservation, fn () => $next($prompt))->then(function ($response) use ($prompt, $instructions, $redaction, $budget, $subject, $tier, $reserved, $reservation, $scan): void {
+            $this->afterResponse($response, $prompt, $instructions, $redaction, $budget, $subject, $tier, $reserved, $scan, $reservation);
         });
     }
 
-    private function checkBudget(TokenBudget $budget, string $subject, string $text, string $tier): int
+    /**
+     * @return array{0: int, 1: string|null} the input estimate reserved, and the cost reservation
+     *                                       record() settles or releaseReservation() gives back
+     */
+    private function checkBudget(TokenBudget $budget, string $subject, string $text, string $tier, ?string $model): array
     {
         if (! $budget->isEnabled()) {
-            return 0;
+            return [0, null];
         }
 
         $estimate = $budget->estimateTokens($text);
-        $decision = $budget->consume($subject, $estimate, $tier);
+        $decision = $budget->consumeCall($subject, $estimate, $tier, null, $model);
 
         if (! $decision->allowed) {
             $result = [
@@ -232,14 +243,37 @@ class GuardPrompt
                 'threat_type' => 'llm_budget_exceeded',
                 'threat_source' => mb_substr($subject, 0, 100),
                 'confidence_score' => 100,
-                'matched_pattern' => "{$tier}: {$decision->limit} ({$decision->used} of {$decision->max})",
+                'matched_pattern' => "{$tier}: {$decision->summary()}",
             ];
             $this->reportThreat($result, 'blocked');
 
             throw AiGuardBlockedException::budget($decision, $result);
         }
 
-        return $estimate;
+        return [$estimate, $decision->reservationId()];
+    }
+
+    /**
+     * Run a step that can fail before the provider answers (a blocked prompt, a provider error),
+     * giving back the cost reserved for the call when it does. A stream that fails while it is
+     * read is past this point: its reservation stays counted as spent.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $run
+     * @return T
+     */
+    private function releasingOnFailure(TokenBudget $budget, ?string $reservation, Closure $run): mixed
+    {
+        try {
+            return $run();
+        } catch (\Throwable $e) {
+            if ($reservation !== null) {
+                $budget->releaseReservation($reservation);
+            }
+
+            throw $e;
+        }
     }
 
     private function checkInput(string $text): void
@@ -275,7 +309,7 @@ class GuardPrompt
         }
     }
 
-    private function afterResponse(object $response, AgentPrompt $prompt, string $instructions, ?Redaction $redaction, TokenBudget $budget, string $subject, string $tier, int $reserved, bool $scan): void
+    private function afterResponse(object $response, AgentPrompt $prompt, string $instructions, ?Redaction $redaction, TokenBudget $budget, string $subject, string $tier, int $reserved, bool $scan, ?string $reservation): void
     {
         $text = is_string($response->text ?? null) ? $response->text : '';
         $streamed = $response instanceof StreamedAgentResponse;
@@ -303,13 +337,16 @@ class GuardPrompt
             $input = (int) ($usage->promptTokens ?? 0) ?: $reserved;
             $output = (int) ($usage->completionTokens ?? 0) ?: $budget->estimateTokens($text);
 
-            $budget->record($subject, $input, $output, $prompt->model, $tier, $reserved);
+            // A resumed run (approval decisions) reserved nothing: added as new spend
+            $reservation === null
+                ? $budget->recordUnreserved($subject, $input, $output, $prompt->model, $tier, $reserved)
+                : $budget->record($subject, $input, $output, $prompt->model, $tier, $reserved, $reservation);
         }
     }
 
     private function blocks(array $result): bool
     {
-        return config('ai-guard.mode') === 'block'
+        return Mode::blocks()
             && $result['confidence_score'] >= (int) (config('ai-guard.confidence_threshold') ?? 70);
     }
 }

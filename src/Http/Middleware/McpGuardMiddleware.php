@@ -6,9 +6,11 @@ use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use JayAnta\AiGuard\Services\TaintTracker;
 use JayAnta\AiGuard\Services\ToolCallScanner;
 use JayAnta\AiGuard\Services\ToolFirewall;
+use JayAnta\AiGuard\Support\Mode;
 use JayAnta\AiGuard\Support\ReportsThreats;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Response;
@@ -31,6 +33,12 @@ class McpGuardMiddleware
 
     public const APPROVAL_CODE = -32002;
 
+    /** llm_guard.mcp.max_batch_size when a published config does not list it */
+    private const DEFAULT_MAX_BATCH_SIZE = 20;
+
+    /** Whether this process has logged that MCP requests without a user share one state */
+    private static bool $warnedAboutGuests = false;
+
     public function __construct(
         private ToolFirewall $firewall,
         private ToolCallScanner $scanner,
@@ -49,6 +57,13 @@ class McpGuardMiddleware
         $payload = json_decode((string) $request->getContent(), true);
         if (! is_array($payload)) {
             return $next($request);
+        }
+
+        // The work one request causes grows with its batch: a batch over the limit is refused
+        // whole, before any of its tool calls is checked or reaches the server
+        $limit = config('ai-guard.llm_guard.mcp.max_batch_size', self::DEFAULT_MAX_BATCH_SIZE);
+        if (array_is_list($payload) && is_numeric($limit) && count($payload) > max(1, (int) $limit)) {
+            return $this->refuseBatch(count($payload), max(1, (int) $limit), $request);
         }
 
         $messages = array_is_list($payload) ? $payload : [$payload];
@@ -128,18 +143,33 @@ class McpGuardMiddleware
     }
 
     /**
-     * The taint scope for this conversation. MCP-Session-Id comes from the client, so it is
-     * always prefixed with the authenticated subject: one client cannot clear — or read —
-     * another's taint state by guessing or reusing a session id.
+     * The taint scope, which also holds the max_calls count: the authenticated user, whatever
+     * MCP-Session-Id the client sends. The client chooses that header, so a new one must not
+     * start a clean state; it is left on the request for the MCP server and for logging. Without
+     * a user, the client's IP address (llm_guard.mcp.guest_key 'ip'), or one key for every guest
+     * ('shared'). The address is only as good as the app's TrustProxies setup, and a client that
+     * changes it starts afresh: a mitigation, not a boundary.
      */
     private function scope(Request $request): string
     {
         $user = $request->user();
-        $subject = $user instanceof Authenticatable
-            ? get_class($user).':'.$user->getAuthIdentifier()
-            : 'ip:'.$request->ip();
 
-        return 'mcp:'.sha1($subject.'|'.($request->header('MCP-Session-Id') ?: ''));
+        if ($user instanceof Authenticatable) {
+            return 'mcp:'.sha1(get_class($user).':'.$user->getAuthIdentifier());
+        }
+
+        // Never the MCP-Session-Id: the client picks it, so a new one would shed the taint (AI-19)
+        $shared = config('ai-guard.llm_guard.mcp.guest_key') === 'shared';
+
+        if (! self::$warnedAboutGuests) {
+            self::$warnedAboutGuests = true;
+
+            Log::warning($shared
+                ? "AI Guard: llm_guard.mcp.guest_key is 'shared': MCP requests without an authenticated user share one taint state and one max_calls count for the whole app, so untrusted content one guest brings in restricts every guest. Put the MCP route behind authentication, or set guest_key to 'ip'."
+                : 'AI Guard: MCP requests without an authenticated user keep their taint state and max_calls count per client IP address. Behind a reverse proxy, configure TrustProxies, or every guest shares the proxy\'s address. A client that changes its address starts afresh: put the MCP route behind authentication to key the state to the user.');
+        }
+
+        return $shared ? 'mcp:guest' : 'mcp:ip:'.sha1((string) $request->ip());
     }
 
     private function inspectResults(string $body, string $scope, Request $request): void
@@ -194,9 +224,26 @@ class McpGuardMiddleware
         }
     }
 
+    /**
+     * Answer a batch over llm_guard.mcp.max_batch_size with one JSON-RPC error (id null: it answers
+     * the batch, not one of its messages), and log it. Like a budget limit, it applies in every mode.
+     */
+    private function refuseBatch(int $size, int $limit, Request $request): JsonResponse
+    {
+        $this->reportThreat([
+            'detected' => true,
+            'threat_type' => 'mcp_batch_too_large',
+            'threat_source' => 'mcp:batch',
+            'confidence_score' => 100,
+            'matched_pattern' => "batch of {$size} messages, over the limit of {$limit}",
+        ], 'blocked', $request);
+
+        return $this->rpcError(null, self::BLOCKED_CODE, "Blocked by AI Guard: a batch of {$size} messages is over the limit of {$limit}", ['max_batch_size' => $limit]);
+    }
+
     private function blocks(array $result): bool
     {
-        return config('ai-guard.mode') === 'block'
+        return Mode::blocks()
             && $result['confidence_score'] >= (int) (config('ai-guard.confidence_threshold') ?? 70);
     }
 

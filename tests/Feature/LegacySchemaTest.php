@@ -17,10 +17,7 @@ class LegacySchemaTest extends TestCase
     protected function defineDatabaseMigrations(): void
     {
         // Only the v2 create migration — no bot_category / bot_verification columns
-        $this->artisan('migrate', [
-            '--path' => realpath(__DIR__.'/../../database/migrations/create_ai_threat_logs_table.php'),
-            '--realpath' => true,
-        ])->run();
+        $this->migrateTestDatabase(__DIR__.'/../../database/migrations/create_ai_threat_logs_table.php');
     }
 
     public function test_threats_are_still_logged_on_a_v2_schema(): void

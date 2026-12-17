@@ -36,6 +36,9 @@ class TokenBudgetTest extends TestCase
 
     public function test_a_call_is_counted_before_it_is_allowed(): void
     {
+        // Every call and read here must land in one minute's window
+        $this->freezeTime();
+
         $budget = $this->budget(['tiers' => ['default' => ['requests_per_minute' => 2, 'tokens_per_minute' => 100]]]);
 
         // consume() raises the counters as it checks them, so two requests that arrive together
@@ -57,6 +60,9 @@ class TokenBudgetTest extends TestCase
 
     public function test_requests_per_minute_limit_rolls_over(): void
     {
+        // The minute changes only when the test moves the clock
+        $this->freezeTime();
+
         $budget = $this->budget(['tiers' => ['default' => ['requests_per_minute' => 2]]]);
 
         foreach ([1, 2] as $i) {
@@ -80,6 +86,9 @@ class TokenBudgetTest extends TestCase
 
     public function test_token_limits_count_reserved_and_recorded_tokens(): void
     {
+        // The minute changes only when the test moves the clock
+        $this->freezeTime();
+
         $budget = $this->budget(['tiers' => ['default' => ['tokens_per_minute' => 1000, 'tokens_per_day' => 1500]]]);
 
         $budget->reserve('user:1', 400);
@@ -131,6 +140,9 @@ class TokenBudgetTest extends TestCase
 
     public function test_named_tier_falls_back_to_default(): void
     {
+        // Every call here must land in one minute's window
+        $this->freezeTime();
+
         $budget = $this->budget(['tiers' => [
             'default' => ['requests_per_minute' => 1],
             'premium' => ['requests_per_minute' => 5],
@@ -150,6 +162,9 @@ class TokenBudgetTest extends TestCase
 
     public function test_llm_middleware_enforces_budgets_even_in_log_only_mode(): void
     {
+        // All three requests must land in one minute's window
+        $this->freezeTime();
+
         $this->budget(['tiers' => ['default' => ['requests_per_minute' => 2]]]);
         Route::post('/chat', fn () => response()->json(['reply' => 'ok']))->middleware('ai-guard.llm');
 
@@ -205,6 +220,9 @@ class TokenBudgetTest extends TestCase
 
     public function test_record_usage_behind_the_middleware_does_not_count_the_input_twice(): void
     {
+        // The minute changes only when the test moves the clock
+        $this->freezeTime();
+
         $budget = $this->budget(['tiers' => ['default' => ['tokens_per_minute' => 100000]]]);
 
         // The middleware reserves an estimate of the input on the way in (about 250 tokens here)
@@ -235,6 +253,9 @@ class TokenBudgetTest extends TestCase
 
     public function test_llm_middleware_keys_by_user_and_uses_named_tier(): void
     {
+        // Every request here must land in one minute's window
+        $this->freezeTime();
+
         $this->budget(['tiers' => ['default' => ['requests_per_minute' => 1], 'team' => ['requests_per_minute' => 3]]]);
         Route::post('/chat', fn () => response('ok'))->middleware('ai-guard.llm');
         Route::post('/team-chat', fn () => response('ok'))->middleware('ai-guard.llm:team');

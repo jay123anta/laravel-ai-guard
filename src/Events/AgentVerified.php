@@ -7,6 +7,6 @@ namespace JayAnta\AiGuard\Events;
  * forward-confirmed reverse DNS. Fires in addition to BotClassified.
  *
  * Interop contract ai-guard.verdict/1: at most once per request. Subscribe by class-name
- * string; see "Interop contract" in the README.
+ * string; see "Interop Contract" in docs/red-team-and-audit.md.
  */
 final class AgentVerified extends BotVerdictEvent {}

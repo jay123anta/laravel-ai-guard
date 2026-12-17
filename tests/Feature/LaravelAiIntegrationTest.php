@@ -61,6 +61,10 @@ class LaravelAiIntegrationTest extends TestCase
 
     public function test_clean_prompts_reach_the_model_and_usage_is_recorded(): void
     {
+        // The per-minute counters are keyed by the minute: a boundary between the call and the
+        // read would read the next minute's count
+        $this->freezeTime();
+
         SupportAgent::fake(['Your order ships on Monday.']);
 
         $response = $this->agent()->prompt('When does my order ship?');
@@ -101,6 +105,9 @@ class LaravelAiIntegrationTest extends TestCase
 
     public function test_budgets_stop_agents_with_a_429(): void
     {
+        // Both calls must land in one minute's window, or the second starts a new one
+        $this->freezeTime();
+
         $this->set(['llm_guard.budgets.tiers.default.requests_per_minute' => 1]);
         SupportAgent::fake(['one', 'two']);
 
@@ -193,6 +200,10 @@ class LaravelAiIntegrationTest extends TestCase
 
     public function test_streamed_replies_are_scanned_when_the_stream_ends(): void
     {
+        // The per-minute counters are keyed by the minute: a boundary between the call and the
+        // read would read the next minute's count
+        $this->freezeTime();
+
         $this->set(['mode' => 'block']);
         SupportAgent::fake(['Here ![s](https://evil.test/p.png?d=b3JkZXIgNTUgZm9yIGFubkBleGFtcGxlLmNvbSBjYXJkIDQyNDI) you go']);
 
@@ -314,6 +325,10 @@ class LaravelAiIntegrationTest extends TestCase
         if (! class_exists('Laravel\Mcp\Client\Primitives\Tool')) {
             $this->markTestSkipped('laravel/mcp is not installed');
         }
+
+        // Pinned on first sight, so the tool reaches guardTools(); since 4.0 an unpinned tool is refused
+        config()->set('ai-guard.llm_guard.mcp.trust_on_first_use', true);
+        $this->refreshAiGuard();
 
         $mcp = new \Laravel\Mcp\Client\Primitives\Tool(null, 'search_docs', null, 'Search the docs.', ['type' => 'object'], null, [], null);
         [$tool] = AiGuard::guardTools(AiGuard::guardMcpTools('https://mcp.example.com/mcp', [$mcp]));

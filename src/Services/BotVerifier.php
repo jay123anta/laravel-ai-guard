@@ -4,7 +4,9 @@ namespace JayAnta\AiGuard\Services;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use JayAnta\AiGuard\Support\DnsResolver;
+use JayAnta\AiGuard\Support\DnsSingleFlight;
 
 /**
  * Is the bot really who it says it is? Checks, in order: a Web Bot Auth
@@ -32,14 +34,22 @@ class BotVerifier
 
     private DnsResolver $dns;
 
+    // The resolver's lookups, shared between requests and bounded by dns_timeout_seconds
+    private DnsSingleFlight $lookups;
+
     private WebBotAuthVerifier $webBotAuth;
 
     private IpRangeRepository $ranges;
+
+    // The googleusercontent.com warning is logged once per instance (a container singleton: once
+    // per process), whichever Google crawler rule it was found in
+    private bool $warnedCloudSuffix = false;
 
     public function __construct(array $config, ?DnsResolver $dns = null, ?WebBotAuthVerifier $webBotAuth = null, ?IpRangeRepository $ranges = null)
     {
         $this->config = $config;
         $this->dns = $dns ?? new DnsResolver;
+        $this->lookups = new DnsSingleFlight($this->dns, DnsSingleFlight::timeoutFrom($config));
         $this->webBotAuth = $webBotAuth ?? new WebBotAuthVerifier($config, $this->dns);
         $this->ranges = $ranges ?? new IpRangeRepository(
             (int) ($config['bot_verification']['timeout'] ?? 3),
@@ -111,11 +121,26 @@ class BotVerifier
         $cacheKey = 'ai-guard:bot-verify:'.sha1($token.'|'.$ip);
         $minutes = (int) ($this->config['bot_verification']['cache_minutes'] ?? 1440);
 
+        // A verdict that was reached is read first, so a failed lookup kept below can never stand
+        // in for it
         $verdict = $minutes > 0 ? Cache::get($cacheKey) : null;
+
+        $failedLookupSeconds = (int) ($this->config['bot_verification']['unverified_cache_seconds'] ?? 30);
+        if (! is_array($verdict) && $failedLookupSeconds > 0) {
+            $verdict = Cache::get($cacheKey.':lookup-failed');
+        }
+
         if (! is_array($verdict)) {
             $verdict = $this->verifyClaim($token, $ip, $methods);
 
-            if ($minutes > 0) {
+            if ($verdict['lookup_failed'] ?? false) {
+                // Unverified because the PTR lookup failed. Kept only for a few seconds, under its
+                // own key: long enough that a burst of requests does not repeat a blocking lookup
+                // each, short enough that a recovered resolver is asked again promptly
+                if ($failedLookupSeconds > 0) {
+                    Cache::put($cacheKey.':lookup-failed', $verdict, $failedLookupSeconds);
+                }
+            } elseif ($minutes > 0) {
                 // A verdict that rests on DNS is only kept briefly: a resolver that was down for
                 // a moment would otherwise leave a real crawler marked as an impostor all day.
                 // Published ranges are deterministic, so those verdicts keep the full lifetime.
@@ -172,12 +197,13 @@ class BotVerifier
 
     /**
      * @param  array<int, string>  $methods
-     * @return array{status: string, method: string|null, detail: string|null}
+     * @return array{status: string, method: string|null, detail: string|null, lookup_failed?: bool}
      */
     private function verifyClaim(string $token, string $ip, array $methods): array
     {
         $rule = $this->ruleFor($token);
         $evaluated = false;
+        $lookupFailed = false;
         $reasons = [];
 
         $ranges = $rule['ip_ranges'] ?? [];
@@ -204,21 +230,25 @@ class BotVerifier
                 return ['status' => self::VERIFIED, 'method' => 'reverse_dns', 'detail' => null];
             }
 
-            // null = the lookup could not be completed, which is not evidence of anything
+            // null = the lookup failed (resolver error or timeout), which is not evidence of anything
             if ($confirms === false) {
                 $evaluated = true;
                 $reasons[] = 'reverse DNS does not confirm';
             } else {
+                $lookupFailed = true;
                 $reasons[] = 'reverse DNS unavailable';
             }
         }
 
         $method = $suffixes !== [] ? 'reverse_dns' : 'ip_ranges';
+        $status = $evaluated ? self::SPOOFED : self::UNVERIFIED;
 
         return [
-            'status' => $evaluated ? self::SPOOFED : self::UNVERIFIED,
+            'status' => $status,
             'method' => $method,
             'detail' => implode('; ', $reasons) ?: null,
+            // Unverified only because a lookup failed: kept briefly, apart from reached verdicts
+            'lookup_failed' => $status === self::UNVERIFIED && $lookupFailed,
         ];
     }
 
@@ -235,18 +265,27 @@ class BotVerifier
     /**
      * Forward-confirmed reverse DNS: PTR must end in an allowed suffix AND resolve back to the IP.
      *
-     * true = confirmed, false = contradicted, null = the lookup could not be completed.
+     * true = confirmed, false = contradicted, null = the lookup could not be completed. A lookup
+     * not answered within dns_timeout_seconds could not be completed.
      *
      * @param  array<int, string>  $suffixes
      */
     private function reverseDnsConfirms(string $ip, array $suffixes): ?bool
     {
-        $host = $this->dns->reverse($ip);
-        if ($host === null) {
+        $lookup = $this->lookups->reverseLookup($ip);
+
+        // The resolver failed or timed out: that shows nothing about the claim
+        if ($lookup['status'] === DnsResolver::FAILED) {
+            return null;
+        }
+
+        // The lookup succeeded and there is no PTR record: every address the operators crawl
+        // from has one, so the claim is contradicted
+        if ($lookup['status'] !== DnsResolver::FOUND || $lookup['host'] === null) {
             return false;
         }
 
-        $host = strtolower(rtrim($host, '.'));
+        $host = strtolower(rtrim($lookup['host'], '.'));
         $suffixMatches = false;
 
         foreach ($suffixes as $suffix) {
@@ -262,7 +301,7 @@ class BotVerifier
         }
 
         $packed = @inet_pton($ip);
-        $addresses = $this->dns->forward($host);
+        $addresses = $this->lookups->forward($host);
 
         foreach ($addresses as $resolved) {
             if ($packed !== false && @inet_pton($resolved) === $packed) {
@@ -297,11 +336,44 @@ class BotVerifier
     {
         foreach ($this->config['bot_verification']['crawlers'] ?? [] as $name => $rule) {
             if (strcasecmp((string) $name, $token) === 0 && is_array($rule)) {
-                return $rule;
+                return stripos((string) $name, 'Google') === 0 ? $this->withoutCloudSuffix($rule) : $rule;
             }
         }
 
         return [];
+    }
+
+    /**
+     * Google's crawlers (Googlebot, GoogleOther, Google-InspectionTool: any rule whose name starts
+     * with "Google") are hosted under googlebot.com. googleusercontent.com is Google Cloud customer
+     * space: any VM has a matching, forward-confirming PTR record under bc.googleusercontent.com,
+     * and user-owned fetchers resolve under gae.googleusercontent.com. A config published from 3.1
+     * or earlier still lists it, so the suffix and every subdomain of it are dropped here, where
+     * every verification reads the rule. The config value itself is left as it is.
+     *
+     * @param  array<string, mixed>  $rule
+     * @return array<string, mixed>
+     */
+    private function withoutCloudSuffix(array $rule): array
+    {
+        if (! is_array($rule['reverse_dns'] ?? null)) {
+            return $rule;
+        }
+
+        $kept = array_values(array_filter($rule['reverse_dns'], function ($suffix): bool {
+            $suffix = strtolower(trim((string) $suffix, ". \t\n\r\0\x0B"));
+
+            return $suffix !== 'googleusercontent.com' && ! str_ends_with($suffix, '.googleusercontent.com');
+        }));
+
+        if (count($kept) !== count($rule['reverse_dns']) && ! $this->warnedCloudSuffix) {
+            $this->warnedCloudSuffix = true;
+            Log::warning('AI Guard: googleusercontent.com is not a Google crawler suffix (any Google Cloud VM can hold a matching PTR record); it and its subdomains have been removed from the reverse_dns list of every Google crawler rule. Update your published config.');
+        }
+
+        $rule['reverse_dns'] = $kept;
+
+        return $rule;
     }
 
     private function categoryOf(string $token): ?string

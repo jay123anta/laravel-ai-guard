@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use JayAnta\AiGuard\Support\CanonicalJson;
 use JayAnta\AiGuard\Support\SensitiveDataPatterns;
+use JayAnta\AiGuard\Support\UrlRedactor;
 
 /**
  * Sends threat events — and model token usage — to a SIEM webhook (JSON or CEF), an
@@ -15,7 +16,7 @@ use JayAnta\AiGuard\Support\SensitiveDataPatterns;
  */
 class AuditExporter
 {
-    public const VERSION = '3.1.0';
+    public const VERSION = '4.0.0';
 
     // Events held for one flush before the rest are dropped (ai-guard.audit.max_buffered)
     public const MAX_BUFFERED = 500;
@@ -189,7 +190,7 @@ class AuditExporter
             'ip' => $threat['ip_address'] ?? null,
             'user_agent' => $threat['user_agent'] ?? null,
             'method' => $threat['request_method'] ?? null,
-            'url' => $threat['request_url'] ?? null,
+            'url' => $this->url($threat['request_url'] ?? null),
             'matched_pattern' => $threat['matched_pattern'] ?? null,
             'payload_snippet' => $this->payload($threat['payload_snippet'] ?? null),
             'bot_category' => $threat['bot_category'] ?? null,
@@ -213,6 +214,20 @@ class AuditExporter
     }
 
     /**
+     * The request URL leaves the app here too, in every format. The same redaction as the stored
+     * row: the path only, unless ai-guard.audit.redact_payloads is false (then the query string
+     * is kept with recognised secrets masked).
+     */
+    private function url(mixed $url): ?string
+    {
+        if (! is_string($url) || $url === '') {
+            return null;
+        }
+
+        return UrlRedactor::forLog($url, (bool) ($this->config['audit']['redact_payloads'] ?? true));
+    }
+
+    /**
      * ArcSight Common Event Format.
      */
     private function cef(array $threat): string
@@ -228,7 +243,7 @@ class AuditExporter
             'rt' => (int) round($threat['time'] * 1000),
             'src' => $threat['ip_address'] ?? null,
             'requestMethod' => $threat['request_method'] ?? null,
-            'request' => $threat['request_url'] ?? null,
+            'request' => $this->url($threat['request_url'] ?? null),
             'requestClientApplication' => $threat['user_agent'] ?? null,
             'act' => $threat['action_taken'] ?? null,
         ];
@@ -284,7 +299,7 @@ class AuditExporter
                 'client.address' => $threat['ip_address'] ?? null,
                 'user_agent.original' => $threat['user_agent'] ?? null,
                 'http.request.method' => $threat['request_method'] ?? null,
-                'url.full' => $threat['request_url'] ?? null,
+                'url.full' => $this->url($threat['request_url'] ?? null),
                 'gen_ai.tool.name' => preg_match('/^(?:tool|mcp):(.+)$/', $source, $match) ? $match[1] : null,
             ]),
         ];

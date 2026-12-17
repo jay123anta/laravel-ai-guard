@@ -7,3 +7,8 @@ composer.lock
 .phpunit.result.cache
 .DS_Store
 Thumbs.db
+
+# Editors and logs
+.idea/
+.vscode/
+*.log

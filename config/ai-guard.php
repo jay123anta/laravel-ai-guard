@@ -7,8 +7,10 @@ return [
 
     // Options: 'log_only', 'block', 'rate_limit'
     // log_only: detect and log, never block
-    // block: return 403 for threats above threshold
+    // block: return 403 for threats at or above confidence_threshold
     // rate_limit: apply rate limiting via cache
+    // Case and surrounding spaces are ignored. Any other value runs as log_only, and an error
+    // naming it is logged when the app boots.
     'mode' => 'log_only',
 
     // Minimum confidence score (0-100) to trigger action in block/rate_limit mode
@@ -59,11 +61,9 @@ return [
         // Enable data harvester detection
         'enabled' => true,
 
-        // Flag requests missing Accept-Language header
+        // Add 20 to the score of a request already flagged as a data harvester when it sends no
+        // Accept-Language header. A missing header alone is not a finding.
         'check_accept_language' => true,
-
-        // Flag sequential URL patterns (disabled by default, too noisy)
-        'check_sequential_urls' => false,
 
         // Known generic/scripted user-agent strings
         'generic_user_agents' => [
@@ -106,23 +106,36 @@ return [
 
     // Audit trail and export
     'audit' => [
-        // Tamper-evident log: each row stores an HMAC of the previous row's hash and its own
-        // contents (needs the v3 upgrade migration). Check it: php artisan ai-guard:audit-verify
+        // Hash chain: each row stores an HMAC of the previous row's hash and its own contents
+        // (needs the v3 upgrade migration). php artisan ai-guard:audit-verify finds edited, deleted
+        // or reordered chained rows, and deleted newest rows (checked against anchor_path). It misses
+        // rows inserted without a hash, changes to is_false_positive, and a stale anchor on another server.
         'hash_chain' => false,
 
         // Key for the chain HMAC (null = your APP_KEY)
         'chain_key' => null,
 
-        // Where ai-guard:prune records the last deleted row (null = storage/app/ai-guard/audit-anchor.json)
+        // The signed file that records the chain's newest row, and the last row ai-guard:prune or
+        // the API's flush deleted (null = storage/app/ai-guard/audit-anchor.json). With several web
+        // servers, put it on a disk they all share.
         'anchor_path' => null,
 
-        // Delete logs older than this many days with `php artisan ai-guard:prune` (null = keep them)
-        'retention_days' => null,
+        // Delete logs older than this many days with `php artisan ai-guard:prune` (null = keep them).
+        // Rows are deleted only when that command runs: schedule it daily. Pruning records the last
+        // row it deleted, so ai-guard:audit-verify still verifies the rows that remain.
+        'retention_days' => 30,
 
         // Events held for one export flush; beyond this the rest are dropped and a warning is logged
         'max_buffered' => 500,
 
-        // Mask secrets and personal data in the captured payload before it is exported
+        // Mask secrets and personal data in what is captured:
+        // - request_url (stored and exported): only the path is kept, the query string becomes
+        //   "?[REDACTED]". With false, the query string is kept, with recognised secrets masked.
+        //   The Referer kept in headers_snapshot is treated the same way, stored and in the API.
+        // - payload_snippet: stored as captured; masked in SIEM, OTLP and log-channel exports and
+        //   in the threat API's responses. With false, it is exported and shown verbatim.
+        // Rows stored by 3.1 and earlier are masked the same way when the dashboard or API shows them;
+        // stored rows are never rewritten (that would break the audit chain).
         'redact_payloads' => true,
 
         // Send every threat to your SIEM when the request ends
@@ -158,7 +171,7 @@ return [
         // Slack webhook URL for high-confidence alerts (null to disable)
         'slack_webhook' => null,
 
-        // Only alert on confidence scores above this value
+        // Only alert on confidence scores at or above this value
         'alert_threshold' => 90,
 
         // Which action_taken values trigger an alert ('logged', 'blocked', 'rate_limited')
@@ -174,8 +187,8 @@ return [
         // Dashboard URL path (available at /ai-guard)
         'path' => 'ai-guard',
 
-        // Middleware applied to dashboard routes
-        // IMPORTANT: Add 'auth' to require login in production
+        // Middleware applied to dashboard routes. The viewAiGuard gate is added after it and
+        // cannot be removed here; see 'authorization' below.
         'middleware' => ['web', 'auth'],
     ],
 
@@ -187,9 +200,35 @@ return [
         // API route prefix (routes at /ai-guard/api/*)
         'prefix' => 'ai-guard',
 
-        // Middleware applied to API routes
-        // IMPORTANT: Add authentication middleware in production (e.g. 'auth:sanctum')
+        // Middleware applied to API routes. The authorization gates are added after it and cannot
+        // be removed here; see 'authorization' below. Without laravel/sanctum (no 'sanctum'
+        // guard), this default becomes ['api', 'auth'], with a warning in the log. API routes
+        // start no session, so with a session guard (Laravel's default) that refuses every
+        // request with 401: install Sanctum, or set a guard that reads tokens.
         'middleware' => ['api', 'auth:sanctum'],
+    ],
+
+    // Who may use the dashboard and API once signed in. Deny by default: until you set these,
+    // every signed-in user gets 403. Each entry is a callable that receives the signed-in user
+    // and returns true to allow, or an invokable class name (a class, unlike a closure, also
+    // works with `php artisan config:cache`):
+    //
+    //   'view'   => fn ($user) => in_array($user->getAuthIdentifier(), [1, 2], true),
+    //   'manage' => App\Auth\ManagesAiGuard::class,   // __invoke($user): bool
+    //   'flush'  => fn ($user) => false,
+    //
+    // true allows every signed-in user (what 3.1 did); null or false denies everyone.
+    //
+    // view   = the dashboard and every read endpoint (gate: viewAiGuard)
+    // manage = marking a detection as a false positive (gate: manageAiGuard)
+    // flush  = deleting logs through the API (gate: flushAiGuard)
+    //
+    // Gates named viewAiGuard, manageAiGuard or flushAiGuard that your app defines itself take
+    // precedence over these entries.
+    'authorization' => [
+        'view' => null,
+        'manage' => null,
+        'flush' => null,
     ],
 
     // False positive management
@@ -251,7 +290,8 @@ return [
         // Enable response scanning (scans HTML/JSON/text responses)
         'enabled' => false,
 
-        // Max response size to scan (bytes) — skip large responses
+        // Only the first this-many bytes of a response are scanned; the rest is not. Streamed
+        // responses are not scanned at all (their body is not available to the middleware).
         'max_response_length' => 50000,
 
         // Toggle individual PII types
@@ -354,8 +394,24 @@ return [
         // Tried in this order; the first that confirms wins
         'methods' => ['web_bot_auth', 'ip_ranges', 'reverse_dns'],
 
-        // Cache for verdicts, range lists, and key directories (minutes). Failed lookups retry after 5 minutes.
+        // Cache for verdicts, range lists, and key directories (minutes). Verdicts that rest on DNS,
+        // and range lists that could not be fetched, are checked again after 5 minutes.
         'cache_minutes' => 1440,
+
+        // A reverse-DNS lookup that fails (resolver error or timeout) leaves the claim unverified: it
+        // is never scored or logged as spoofed. That verdict is kept this many seconds, apart from
+        // the verdicts above. Longer means fewer blocking lookups while a resolver is down, or
+        // while someone sends requests built to make lookups fail. Shorter means a real crawler is
+        // verified sooner once the resolver recovers. 0 = look up again on every request.
+        'unverified_cache_seconds' => 30,
+
+        // PHP's DNS functions have no timeout of their own. While one request looks an address or
+        // host name up, other requests that need the same one wait for its answer instead of looking
+        // it up again, for at most this many seconds (at least 0.1). A lookup that takes longer, or
+        // that is waited on for longer, counts as failed: the claim is unverified, as above, so a
+        // slow resolver can leave a legitimate crawler unverified (raise this if yours is slow). The
+        // one request making the lookup still waits for the system resolver.
+        'dns_timeout_seconds' => 2,
 
         // Score for a request whose claimed crawler identity fails verification
         'spoofed_confidence' => 90,
@@ -390,7 +446,12 @@ return [
         'crawlers' => [
             'Googlebot' => [
                 'ip_ranges' => ['https://developers.google.com/static/search/apis/ipranges/googlebot.json'],
-                'reverse_dns' => ['googlebot.com', 'google.com', 'googleusercontent.com'],
+                // Google documents Googlebot's hosts as crawl-*.googlebot.com and geo-crawl-*.geo.googlebot.com.
+                // Never googleusercontent.com: every Google Cloud VM has a forward-confirming
+                // PTR under *.bc.googleusercontent.com, so trusting it verifies any VM as Googlebot.
+                // It and its subdomains are skipped at runtime in every rule whose name starts
+                // with "Google", with a warning, even if a published config lists them.
+                'reverse_dns' => ['googlebot.com', 'google.com'],
             ],
             'GoogleOther' => ['reverse_dns' => ['googlebot.com', 'google.com']],
             'Google-InspectionTool' => ['reverse_dns' => ['googlebot.com', 'google.com']],
@@ -411,7 +472,7 @@ return [
 
     // Interop contract (ai-guard.verdict/1) — events other code can listen to by class-name
     // string, with no dependency on this package: BotClassified, AgentVerified, and
-    // SpoofedBotDetected. Nothing changes when no one listens. See the README.
+    // SpoofedBotDetected. Nothing changes when no one listens. See docs/red-team-and-audit.md in the package.
     'interop' => [
         // false stops the events; the ai_guard.verdict request attribute is set either way
         'enabled' => true,
@@ -487,17 +548,60 @@ return [
                     'requests_per_minute' => 30,
                     'tokens_per_minute' => 40000,
                     'tokens_per_day' => 1000000,
-                    'cost_per_day' => 5.00,
+
+                    // Daily spend cap per user, in USD. Off (null) by default. A cap is only as
+                    // accurate as the usage recorded against it: call AiGuard::recordUsage() after
+                    // each call, or use the GuardPrompt agent middleware, which records for you.
+                    // Only with a cap set does each call reserve its estimated cost before it runs.
+                    'cost_per_day' => null,
                 ],
             ],
 
-            // Stop every LLM call for the rest of the day once total spend reaches this (USD)
+            // Stop every LLM call for the rest of the day once total spend reaches this (USD).
+            // Off (null) by default; like cost_per_day it needs recorded usage to be accurate,
+            // and it makes each call reserve its estimated cost.
             'global_cost_per_day' => null,
 
-            // USD per 1M tokens, by model name; 'default' covers unlisted models
+            // USD per 1M tokens, by model name; 'default' covers unlisted models (a model that is
+            // named but not listed is priced at 'default', with a warning in the log)
             'prices' => [
                 'default' => ['input' => 3.00, 'output' => 15.00],
             ],
+
+            // With cost_per_day or global_cost_per_day set, each call reserves its estimated cost
+            // (estimated input plus its max_tokens of output, at the model's price) against the cap
+            // before it runs, so parallel calls cannot all pass on the same spend.
+            // AiGuard::recordUsage() replaces the estimate with the real cost; a call that fails
+            // before the provider answers gives it back. This is the output assumed when the
+            // call's max_tokens is not known. On the ai-guard.llm middleware a max_tokens field in
+            // the request body can raise it, never lower it.
+            'default_max_tokens' => 1024,
+
+            // How long a cost reservation stays open, in seconds. Reservations are kept in the
+            // cache, so a queued job can settle one by id (BudgetDecision::reservationId(),
+            // passed to AiGuard::recordUsage()). One not settled or released in time expires,
+            // and its estimate stays counted in the day's spend: it errs toward counting more.
+            'reservation_ttl_seconds' => 900,
+
+            // On cache stores without atomic increments (file, database, array) every counter is
+            // checked and raised under a cache lock; Redis and Memcached need none. How long a
+            // call waits for that lock, in seconds:
+            'lock_timeout_seconds' => 2,
+
+            // A lock not acquired in time: true refuses the call like a rate limit (429 with
+            // Retry-After, nothing counted, a warning in the log); false lets it through and
+            // counts it without the lock, so parallel requests can pass a limit.
+            'fail_closed_on_lock' => true,
+
+            // How long recording usage, settling a reservation, or releasing one waits for a lock,
+            // in seconds. The call has already happened, so it is never refused: only after this
+            // longer wait is the change made without the lock, with a warning.
+            'settle_lock_timeout_seconds' => 10,
+
+            // With budgets on a store that takes these locks, a warning is logged when the app
+            // boots, at most once an hour per store: use Redis or Memcached for busy
+            // applications. false turns the warning off.
+            'warn_on_lock_store' => true,
 
             // user (falls back to IP when nobody is signed in) | ip
             'key_by' => 'user',
@@ -513,7 +617,8 @@ return [
             // Only these categories count (empty = any flagged category)
             'block_categories' => [],
 
-            // If the provider is unreachable: false = let the text through, true = treat as flagged
+            // If the provider is unreachable, or the driver has no api_key (url for custom):
+            // false = let the text through, true = treat as flagged. A missing key is also logged.
             'fail_closed' => false,
 
             // Score given to a verdict the provider flagged, whatever its category scores say.
@@ -599,8 +704,25 @@ return [
             // 'send_email' => ['effect' => 'egress', 'roles' => ['support'], 'requires_approval' => true],
             'policies' => [],
 
-            // Hosts an egress tool may send to (URLs and email addresses in its arguments); [] = any
+            // Hosts an egress tool may send to; [] = any. Checked in every argument (nested values and
+            // keys too), wherever a value names a destination:
+            //   - a URL with a scheme or starting with //, and an email address, anywhere in a value;
+            //   - an IPv4 address, alone or with a port or path ("203.0.113.7:8080/x"), in any form curl
+            //     reads ("2130706433/x" and "0x7f.1/x" are 127.0.0.1). List an address as four decimal
+            //     parts ("127.0.0.1"); a numeric host clients read differently is refused;
+            //   - a host followed by a path, query or fragment ("evil.com/collect?d=1");
+            //   - a bare host ("evil.com", "evil.com:8080"): two labels or more, the last a known
+            //     top-level domain (built in, or added below).
+            // A bare word with any other ending passes unchecked, because it reads as a file name:
+            // "notes.txt", "script.sh", "clip.mov", and also "evil.unknownzz". Give a destination
+            // argument a schema ('format' => 'uri') if it must be a URL, which is always checked.
             'egress_domains' => [],
+
+            // Top-level domains that make a bare value a host, added to the built-in list (com, net,
+            // org, edu, gov, mil, int, io, dev, app, info, biz, co, in, uk, us, au, ca, de, fr, jp,
+            // cn, ru, br, test, example, localhost). This only adds: a built-in entry cannot be
+            // removed. Example: ['xyz', 'ai'] makes "evil.xyz" a host.
+            'egress_tlds' => [],
 
             // Once untrusted content is in the conversation, tools with these effects...
             'restricted_when_tainted' => ['write', 'egress'],
@@ -615,25 +737,56 @@ return [
             'scan_results' => true,
             'spotlight_results' => true,
 
-            // Most tool calls allowed in one conversation (null = unlimited)
+            // Most tool calls allowed in one conversation (null = unlimited). On the ai-guard.mcp
+            // middleware a conversation is a signed-in user (or a guest, see mcp.guest_key), counted
+            // over taint_ttl_seconds from their first call.
             'max_calls' => 25,
+
+            // How long a conversation's state is kept, in seconds (86400 = 24 hours): its taint, for
+            // this long after the last time it was tainted, and its max_calls count, for this long
+            // after its first call. One setting for both.
+            'taint_ttl_seconds' => 86400,
 
             // Lifetime of a signed approval token, in seconds
             'approval_ttl' => 600,
         ],
 
-        // MCP servers this app connects to (AiGuard::guardMcpTools())
+        // MCP servers this app connects to (AiGuard::guardMcpTools()), and the ai-guard.mcp middleware
         'mcp' => [
+            // ai-guard.mcp middleware: whose taint and max_calls count a request without a signed-in
+            // user shares. ip (the default): its IP address, so set up TrustProxies behind a proxy, or
+            // every guest shares the proxy's address. shared: one state for every guest. Never the
+            // MCP-Session-Id, which the client chooses. IP keying is a mitigation, not a boundary: a
+            // client that changes its address starts afresh.
+            'guest_key' => 'ip',
+
+            // ai-guard.mcp middleware: the most JSON-RPC messages one request may batch. A longer
+            // batch is refused whole, with a JSON-RPC error, before any tool call in it is checked or
+            // runs, and logged as mcp_batch_too_large, in every mode (log_only too). null = no limit
+            'max_batch_size' => 20,
+
             // Server URLs, hosts, or prefixes ending in *; [] = any server
             'allowed_servers' => [],
 
             // Pin each tool definition and catch changes after approval (needs the ai_guard_mcp_pins table)
             'pinning' => true,
 
-            // Approve every tool the first time a server is seen
-            'trust_on_first_use' => true,
+            // Approve every tool the first time a server is seen. Off: a tool is used only once it is
+            // pinned, either below or with "php artisan ai-guard:mcp-pins approve <server> [tool]"
+            'trust_on_first_use' => false,
 
-            // A tool whose definition changed or is new: block (drop it until approved) | log
+            // Pinned tools: server (as passed to guardMcpTools()) => [tool name => SHA-256 of its
+            // definition]. A pin here decides on its own, ahead of the table. The hash is
+            // McpGuard::fingerprint() of the definition, and the log entry for an unpinned tool shows it:
+            // 'https://mcp.example.com/mcp' => ['search' => '<64 hex characters>'],
+            'pins' => [],
+
+            // A tool that is not pinned, when trust_on_first_use is off: deny (drop it, and log it) |
+            // log (keep it, and log it)
+            'unknown_tool_policy' => 'deny',
+
+            // A pinned tool whose definition changed, or (with trust_on_first_use) a tool added after
+            // first sight: block (drop it until approved) | log
             'on_change' => 'block',
 
             // Scan tool names, descriptions, and schemas for tool poisoning
@@ -641,7 +794,7 @@ return [
         ],
 
         // laravel/ai agents: add the GuardPrompt middleware to an agent, and wrap its tools with
-        // AiGuard::guardTools() — see the README section "laravel/ai agents"
+        // AiGuard::guardTools() — see "laravel/ai agents" in the package's docs/llm-features.md
         'agents' => [
             // Budget tier for agent prompts
             'tier' => 'default',
@@ -696,7 +849,8 @@ return [
             // Tables the model may query ([] = any table except system catalogs)
             'allowed_tables' => [],
 
-            // Row cap added around every query by runReadOnlySql() (null = none; uses LIMIT)
+            // Most rows runReadOnlySql() returns: it stops reading after this many (null = no cap).
+            // The query itself is not rewritten.
             'max_rows' => 1000,
 
             // Functions to refuse on top of the built-in list (sleep, load_file, pg_read_file, ...)
@@ -706,24 +860,37 @@ return [
 
             // Connection for runReadOnlySql() (null = default). Give it a SELECT-only database user.
             'connection' => null,
+
+            // Longest a query from runReadOnlySql() may run, in milliseconds (null = no limit). MySQL
+            // (max_execution_time), MariaDB (max_statement_time) and PostgreSQL (statement_timeout)
+            // stop it with an error. SQLite and other drivers cannot be limited this way: the query
+            // runs unlimited there and a warning is logged once per process.
+            'statement_timeout_ms' => 5000,
         ],
     ],
 
-    // ML-based detection — optional, zero dependencies, one Http::post() call
+    // ML-based detection — optional, needs no extra package: one HTTP call to the provider per input it checks
     // Enhances regex detection with ML for borderline cases
     'ml_detection' => [
         // Enable ML detection (off by default — package stays lightweight)
         'enabled' => false,
 
-        // ML provider: 'lakera', 'huggingface', 'pangea', 'ollama', 'custom'
+        // ML provider: 'lakera', 'huggingface', 'ollama', 'custom', or 'pangea' (experimental: see below)
         // ('llm_guard' still works but is deprecated: the LLM Guard project was archived)
+        // An unknown driver, or one without its api_key (url for custom), sends nothing and
+        // logs a warning. The name is read like mode, after trim() and strtolower().
         'driver' => 'lakera',
 
-        // Only call ML when regex confidence is within this range
-        // Below min = too low to bother, above max = regex is confident enough.
-        // v3 scores are weighted (85-95 for a strong signal, up to 100 stacked), so a strong
-        // regex detection sits above this range and is never sent to a provider.
-        'trigger_range' => [40, 90],
+        // Regex scores at or above this are strong signals (v3 weights a strong signal 85-95,
+        // up to 100 stacked). The trigger range below stops under it.
+        'strong_signal_floor' => 85,
+
+        // Only call ML when regex confidence is within this range (inclusive).
+        // Below min = too low to bother; the max stays below strong_signal_floor, so a strong
+        // regex detection is never sent to a provider. A range that reaches the floor is kept,
+        // with a warning. Either way, ML never lowers a score at or above confidence_threshold.
+        // (null = [40, strong_signal_floor - 1])
+        'trigger_range' => [40, 84],
 
         // Score weighting: regex_weight + ml_weight = 1.0
         'regex_weight' => 0.4,
@@ -740,7 +907,7 @@ return [
         'redact_pii' => true,
 
         'drivers' => [
-            // Lakera Guard — fastest (50-150ms), best accuracy, 10K free/month
+            // Lakera Guard (SaaS, the v2 /guard API)
             // Sign up: https://platform.lakera.ai/
             'lakera' => [
                 'api_key' => env('AI_GUARD_LAKERA_KEY'),
@@ -759,8 +926,10 @@ return [
                 'timeout' => 5,
             ],
 
-            // Pangea AI Guard — free community plan, also does PII
-            // Sign up: https://pangea.cloud/
+            // Pangea AI Guard (SaaS). EXPERIMENTAL: the reply format this driver reads
+            // (result.prompt_injection.detected) has not been checked against Pangea's current API.
+            // A reply without it is ignored with a warning, so the regex scores stand, and the
+            // driver logs a warning once when it is first used. Sign up: https://pangea.cloud/
             'pangea' => [
                 'api_key' => env('AI_GUARD_PANGEA_KEY'),
                 'url' => 'https://ai-guard.us.aws.pangea.cloud/v1/text/guard',
@@ -768,15 +937,16 @@ return [
                 'timeout' => 3,
             ],
 
-            // LLM Guard — DEPRECATED: the project was archived in July 2026 and this driver
-            // will be removed in v4. Self-hosted alternatives: 'huggingface' or 'ollama'.
+            // LLM Guard — DEPRECATED: the project was archived in July 2026. This driver still
+            // works and will be removed in a future major version. Self-hosted alternative: 'ollama', or
+            // 'huggingface' with url set to an inference server you run.
             // Deploy: docker run -p 8000:8000 protectai/llm-guard-api
             'llm_guard' => [
                 'url' => 'http://localhost:8000/analyze/prompt',
                 'timeout' => 3,
             ],
 
-            // Ollama — local LLM, completely self-hosted, no data leaves server
+            // Ollama — a model you run yourself; with the default url the input stays on this machine
             // Install: https://ollama.com/ then: ollama pull llama3.2:1b
             'ollama' => [
                 'url' => 'http://localhost:11434/api/generate',
@@ -784,7 +954,11 @@ return [
                 'timeout' => 5,
             ],
 
-            // Your own endpoint — must return JSON with a score field
+            // Your own endpoint — must return JSON with a numeric score field (score_field):
+            // 0-100 (100 = certainly an injection), or a probability from 0.0 to 1.0 written as
+            // a decimal. An integer 1 means 1/100. Send 0-100 if your encoder writes 1.0 as 1
+            // (JavaScript and PHP's json_encode do). A missing, non-numeric, or out-of-range
+            // score is ignored with a warning: the regex score stands.
             'custom' => [
                 'url' => env('AI_GUARD_ML_URL'),
                 'api_key' => env('AI_GUARD_ML_KEY'),

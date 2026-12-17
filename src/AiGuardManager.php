@@ -14,6 +14,7 @@ use JayAnta\AiGuard\Services\BotVerifier;
 use JayAnta\AiGuard\Services\ConversationGuard;
 use JayAnta\AiGuard\Services\LlmOutputGuard;
 use JayAnta\AiGuard\Services\McpGuard;
+use JayAnta\AiGuard\Services\MlDetector;
 use JayAnta\AiGuard\Services\ModerationGuard;
 use JayAnta\AiGuard\Services\PromptInjectionDetector;
 use JayAnta\AiGuard\Services\Redactor;
@@ -26,6 +27,7 @@ use JayAnta\AiGuard\Services\ToolCallScanner;
 use JayAnta\AiGuard\Services\ToolFirewall;
 use JayAnta\AiGuard\Services\TopicGuard;
 use JayAnta\AiGuard\Support\BudgetDecision;
+use JayAnta\AiGuard\Support\Mode;
 use JayAnta\AiGuard\Support\Redaction;
 use JayAnta\AiGuard\Support\Spotlight;
 use JayAnta\AiGuard\Support\ThreatLogger;
@@ -207,39 +209,57 @@ class AiGuardManager
      * @param  int|null  $reservedInputTokens  What was already counted for this call. Null (the
      *                                         default) settles the estimate the ai-guard.llm
      *                                         middleware reserved for this request, once.
+     * @param  string|null  $reservationId  The cost reservation to settle: consumeBudget()'s
+     *                                      BudgetDecision::reservationId(), passed on to a queued
+     *                                      job if the call runs there. Null settles the middleware's
+     *                                      reservation for this request, or the user's only open one.
      * @return array{tokens: int, cost: float}
      */
-    public function recordUsage(int $inputTokens, int $outputTokens, ?string $model = null, string $tier = 'default', ?string $subject = null, ?int $reservedInputTokens = null): array
+    public function recordUsage(int $inputTokens, int $outputTokens, ?string $model = null, string $tier = 'default', ?string $subject = null, ?int $reservedInputTokens = null, ?string $reservationId = null): array
     {
         $subject ??= $this->budgetSubject();
+        $budget = app(TokenBudget::class);
 
         if ($reservedInputTokens === null) {
-            $reservedInputTokens = $this->takeReservation($subject, $tier);
+            $middleware = $this->takeReservation($subject, $tier);
+            $reservedInputTokens = $middleware['tokens'] ?? 0;
+
+            // The middleware knows whether it reserved a cost for this request: settle exactly that
+            if ($middleware !== null && $reservationId === null) {
+                return $middleware['reservation'] === null
+                    ? $budget->recordUnreserved($subject, $inputTokens, $outputTokens, $model, $tier, $reservedInputTokens)
+                    : $budget->record($subject, $inputTokens, $outputTokens, $model, $tier, $reservedInputTokens, $middleware['reservation']);
+            }
         }
 
-        return app(TokenBudget::class)->record($subject, $inputTokens, $outputTokens, $model, $tier, $reservedInputTokens);
+        return $budget->record($subject, $inputTokens, $outputTokens, $model, $tier, $reservedInputTokens, $reservationId);
     }
 
     /**
      * The middleware's reservation for this request, if it was for the same subject and tier.
      * Taken once, so a second record in the same request is not discounted again.
+     *
+     * @return array{tokens: int, reservation: string|null}|null
      */
-    private function takeReservation(string $subject, string $tier): int
+    private function takeReservation(string $subject, string $tier): ?array
     {
         if (! app()->bound('request')) {
-            return 0;
+            return null;
         }
 
         $attributes = request()->attributes;
         $reservation = $attributes->get(TokenBudget::RESERVATION_ATTRIBUTE);
 
         if (! is_array($reservation) || ($reservation['subject'] ?? null) !== $subject || ($reservation['tier'] ?? null) !== $tier) {
-            return 0;
+            return null;
         }
 
         $attributes->remove(TokenBudget::RESERVATION_ATTRIBUTE);
 
-        return (int) ($reservation['tokens'] ?? 0);
+        return [
+            'tokens' => (int) ($reservation['tokens'] ?? 0),
+            'reservation' => is_string($reservation['reservation'] ?? null) ? $reservation['reservation'] : null,
+        ];
     }
 
     /**
@@ -408,7 +428,7 @@ class AiGuardManager
 
     public function getMode(): string
     {
-        return $this->config['mode'] ?? 'log_only';
+        return Mode::current($this->config);
     }
 
     public function getStats(int $hours = 24): array
@@ -444,7 +464,7 @@ class AiGuardManager
                 'robots_txt_enabled' => $this->config['robots_txt']['enabled'] ?? false,
                 'fingerprinting_enabled' => $this->config['fingerprinting']['enabled'] ?? false,
                 'ml_enabled' => $this->config['ml_detection']['enabled'] ?? false,
-                'ml_driver' => $this->config['ml_detection']['driver'] ?? 'none',
+                'ml_driver' => (new MlDetector($this->config))->getDriverName(),
             ]
         );
     }

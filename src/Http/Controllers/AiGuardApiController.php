@@ -8,6 +8,7 @@ use Illuminate\Routing\Controller;
 use JayAnta\AiGuard\Models\AiThreatLog;
 use JayAnta\AiGuard\Services\AuditChain;
 use JayAnta\AiGuard\Services\BotSignatures;
+use JayAnta\AiGuard\Support\DisplayRedactor;
 
 class AiGuardApiController extends Controller
 {
@@ -22,7 +23,7 @@ class AiGuardApiController extends Controller
         'spoofed_bot', 'indirect_prompt_injection', 'llm_output_threat', 'tool_injection', 'system_prompt_leak',
         'llm_budget_exceeded', 'content_moderation', 'denied_topic', 'multi_turn_attack',
         'tool_call_blocked', 'tool_call_held', 'mcp_tool_changed', 'mcp_server_blocked', 'unsafe_sql',
-        'ai_agent_denied',
+        'ai_agent_denied', 'mcp_batch_too_large',
     ];
 
     private const ALLOWED_ACTIONS = ['logged', 'blocked', 'rate_limited'];
@@ -56,7 +57,9 @@ class AiGuardApiController extends Controller
             $query->where('action_taken', $actionTaken);
         }
 
-        $threats = $query->orderByDesc('created_at')->paginate($limit);
+        // Masked in the response only: stored rows are never rewritten (audit chain)
+        $threats = $query->orderByDesc('created_at')->paginate($limit)
+            ->through(fn (AiThreatLog $threat) => DisplayRedactor::row($threat->toArray()));
 
         return response()->json(['data' => $threats, 'status' => 'success']);
     }
@@ -108,7 +111,7 @@ class AiGuardApiController extends Controller
     {
         $threat = AiThreatLog::findOrFail($id);
 
-        return response()->json(['data' => $threat, 'status' => 'success']);
+        return response()->json(['data' => DisplayRedactor::row($threat->toArray()), 'status' => 'success']);
     }
 
     public function markFalsePositive(int $id): JsonResponse

@@ -7,6 +7,6 @@ namespace JayAnta\AiGuard\Events;
  * Also fires for every request AgentVerified and SpoofedBotDetected cover.
  *
  * Interop contract ai-guard.verdict/1: at most once per request. Subscribe by class-name
- * string; see "Interop contract" in the README.
+ * string; see "Interop Contract" in docs/red-team-and-audit.md.
  */
 final class BotClassified extends BotVerdictEvent {}

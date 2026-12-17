@@ -29,12 +29,14 @@ composer format      # Laravel Pint code style (auto-fixes)
 
 All three must pass in CI before a PR is merged.
 
+The suite runs on SQLite in memory and never makes real network calls (`Http::preventStrayRequests()`). To run it on MySQL or PostgreSQL, as CI does for the Feature and Regression suites, set `AI_GUARD_TEST_DB_DRIVER` (`mysql` or `pgsql`) and `AI_GUARD_TEST_DB_HOST`, `_PORT`, `_DATABASE`, `_USERNAME` and `_PASSWORD`. Use a database of its own: every test wipes it first.
+
 ## Guidelines
 
 - **Add tests** for any new detector, signature category, config option, or bug fix.
 - **New bot signatures** go in `src/Services/BotSignatures.php` in the correct category — include a comment linking the bot's documentation or observed user-agent if it's obscure.
 - **New prompt injection patterns** go in `src/Services/PromptInjectionDetector.php` with a test case in `tests/Unit/PromptInjectionDetectorTest.php` covering both a match and a near-miss (to guard against false positives).
-- **Keep zero runtime dependencies** beyond `illuminate/*`. ML integrations must stay optional and HTTP-based.
+- **Add no runtime dependencies** beyond those in `composer.json` (`illuminate/*`, `guzzlehttp/guzzle`, `paragonie/sodium_compat`). ML integrations must stay optional and HTTP-based.
 - **Update the CHANGELOG** under an `Unreleased` heading, following [Keep a Changelog](https://keepachangelog.com/).
 - **One feature or fix per PR** — small PRs get reviewed faster.
 

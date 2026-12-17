@@ -12,6 +12,10 @@ use JayAnta\AiGuard\Support\UrlHost;
  * tool definition (so a definition that changes after approval — a "rug pull" —
  * is caught), and scanning of definitions for tool poisoning.
  *
+ * A tool is pinned in llm_guard.mcp.pins or by approving it (ai-guard:mcp-pins approve).
+ * One that is not gets unknown_tool_policy, unless trust_on_first_use pins every tool
+ * of a server seen for the first time.
+ *
  * Tools may be laravel/mcp client tools (objects with name/description/inputSchema)
  * or plain arrays with the same keys.
  */
@@ -44,7 +48,14 @@ class McpGuard
             return true;
         }
 
-        $host = UrlHost::host($server);
+        // A server URL two clients could send to different hosts — userinfo, or an "@" or backslash
+        // where a client could read it as part of the host — is refused even when an entry spells it
+        // out. The host is read the way the egress allow-list reads it.
+        if (UrlHost::hasAmbiguousAuthority($server)) {
+            return false;
+        }
+
+        $host = UrlHost::destination($server);
 
         foreach ($allowed as $entry) {
             $entry = (string) $entry;
@@ -62,7 +73,7 @@ class McpGuard
 
                 // …and the server must still resolve to the prefix's host: after a ':' can come a
                 // port, or userinfo — https://mcp.example.com:443@evil.test/ goes to evil.test
-                $prefixHost = UrlHost::host($prefix);
+                $prefixHost = UrlHost::destination($prefix);
                 $sameHost = $prefixHost === null || $prefixHost === '' || $prefixHost === $host;
 
                 if ($sameHost && str_starts_with($server, $prefix) && ($next === '' || $next === '/' || $next === ':' || $next === '?' || str_ends_with($prefix, '/'))) {
@@ -126,12 +137,31 @@ class McpGuard
 
         $statuses = ($this->option('pinning') ?? true) ? $this->pin($server, array_column($usable, 0)) : [];
         $blockChanges = ($this->option('on_change') ?? 'block') === 'block';
+        $trustFirstUse = (bool) ($this->option('trust_on_first_use') ?? false);
+        $denyUnknown = ($this->option('unknown_tool_policy') ?? 'deny') !== 'log';
         $safe = [];
 
         foreach ($usable as [$tool, $definition]) {
             $status = $statuses[$definition['name']] ?? self::UNCHANGED;
 
-            if ($status === self::CHANGED || $status === self::NEW) {
+            // Nobody pinned this tool. The log entry carries the hash, which is what pinning it takes
+            if ($status === self::NEW && ! $trustFirstUse) {
+                $policy = $denyUnknown ? 'deny' : 'log';
+                // The name is shortened, never the hash, so a long name still leaves the whole hash
+                $detail = ": not pinned, and unknown_tool_policy is {$policy} (definition sha256 ".self::fingerprint($definition).')';
+
+                $this->reportThreat([
+                    'detected' => true,
+                    'threat_type' => 'mcp_tool_changed',
+                    'threat_source' => mb_substr($server, 0, 100),
+                    'confidence_score' => 60,
+                    'matched_pattern' => mb_substr($definition['name'], 0, 255 - strlen($detail)).$detail,
+                ], $denyUnknown ? 'blocked' : 'logged');
+
+                if ($denyUnknown) {
+                    continue;
+                }
+            } elseif ($status === self::CHANGED || $status === self::NEW) {
                 $this->reportThreat([
                     'detected' => true,
                     'threat_type' => 'mcp_tool_changed',
@@ -171,13 +201,23 @@ class McpGuard
     {
         $existing = McpToolPin::where('server', $server)->get()->keyBy('tool');
         $firstSight = $existing->isEmpty();
-        $trustFirstUse = (bool) ($this->option('trust_on_first_use') ?? true);
+        $trustFirstUse = (bool) ($this->option('trust_on_first_use') ?? false);
+        $configured = (array) (((array) ($this->option('pins') ?? []))[$server] ?? []);
         $statuses = [];
         $now = now();
 
         foreach ($tools as $tool) {
             $definition = $this->definition($tool);
             $hash = self::fingerprint($definition);
+
+            // A pin in the config decides on its own: the definition matches it, or it changed
+            if (array_key_exists($definition['name'], $configured)) {
+                $pinned = $configured[$definition['name']];
+                $statuses[$definition['name']] = is_string($pinned) && hash_equals(strtolower(trim($pinned)), $hash) ? self::UNCHANGED : self::CHANGED;
+
+                continue;
+            }
+
             $pin = $existing->get($definition['name']);
 
             if ($pin === null) {
@@ -198,7 +238,7 @@ class McpGuard
                 continue;
             }
 
-            if ($pin->status === 'approved' && $pin->approved_hash === $hash) {
+            if ($pin->status === 'approved' && is_string($pin->approved_hash) && hash_equals($pin->approved_hash, $hash)) {
                 $pin->forceFill(['last_seen_at' => $now, 'pending_hash' => null, 'pending_definition' => null])->save();
                 $statuses[$definition['name']] = self::UNCHANGED;
 

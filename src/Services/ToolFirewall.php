@@ -283,8 +283,11 @@ class ToolFirewall
             return null;
         }
 
-        // Every host reachable from the arguments: URLs and addresses in strings, keys, and nested values
-        foreach (UrlHost::hostsIn($arguments) as $host) {
+        // Every host reachable from the arguments: URLs and addresses in strings, keys, and nested
+        // values, and bare hosts whose top-level domain is built in or listed in egress_tlds
+        $tlds = array_map('strval', (array) ($this->option('egress_tlds') ?? []));
+
+        foreach (UrlHost::hostsIn($arguments, 0, $tlds) as $host) {
             if (! UrlHost::matches($host, $allowed)) {
                 return $host === '' ? 'an address it could not parse' : $host;
             }

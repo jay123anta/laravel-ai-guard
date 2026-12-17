@@ -22,7 +22,7 @@ use ReflectionProperty;
  * Pins the ai-guard.verdict/1 contract. Other code depends on these names and shapes without
  * importing anything from this package, so this file deliberately imports no event class
  * either: every event is referred to by its class-name string, the way a consumer would.
- * A failure here means the contract changed — update the fixture, the README and the
+ * A failure here means the contract changed — update the fixture, docs/red-team-and-audit.md and the
  * CHANGELOG's "Interop contract" heading on purpose, or undo the change.
  */
 class InteropContractTest extends TestCase

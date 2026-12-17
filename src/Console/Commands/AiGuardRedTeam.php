@@ -66,7 +66,7 @@ class AiGuardRedTeam extends Command
 
         $this->option('format') === 'json'
             ? $this->line((string) json_encode(['mode' => $mode, 'applied_mutations' => $mutations] + $report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE))
-            : $this->printTable($report, $mode, $mutations);
+            : $this->printTable($report, $mode, $mutations, $cases);
 
         return $this->meetsThresholds($report['summary']) ? self::SUCCESS : self::FAILURE;
     }
@@ -133,17 +133,52 @@ class AiGuardRedTeam extends Command
         return $response->status() === 403 || is_string($response->json('threat_type'));
     }
 
-    private function printTable(array $report, string $mode, array $mutations): void
+    /**
+     * @param  array<int, array<string, mixed>>  $cases  the cases the report was made from
+     */
+    private function printTable(array $report, string $mode, array $mutations, array $cases): void
     {
         $summary = $report['summary'];
         $this->info('AI Guard red team — '.$mode.', '.($summary['attacks'] + $summary['benign']).' cases'.($mutations === [] ? '' : ', mutations: '.implode(', ', $mutations)));
         $this->newLine();
 
-        $rows = [];
-        foreach ($report['categories'] as $category => $counts) {
-            $rows[] = [$category, $counts['cases'], $counts['flagged'], $this->percent($counts['flagged'], $counts['cases']).($category === 'benign' ? ' (false positives)' : '')];
+        // A category's rate is over its attacks only, as in the summary. Its controls (benign
+        // cases such as an allowed domain) are counted apart: flagging one is a false positive.
+        // The report's categories mix the two, so the split comes from the cases, the misses and
+        // the false positives; the JSON report is left as it is.
+        $missed = array_flip($report['misses']);
+        $wronglyFlagged = array_flip($report['false_positives']);
+        $empty = ['attacks' => 0, 'detected' => 0, 'controls' => 0, 'flagged' => 0];
+        $split = [];
+        foreach ($cases as $case) {
+            $category = (string) $case['category'];
+            $id = (string) $case['id'];
+            $split[$category] ??= $empty;
+
+            if ($case['attack']) {
+                $split[$category]['attacks']++;
+                $split[$category]['detected'] += isset($missed[$id]) ? 0 : 1;
+            } else {
+                $split[$category]['controls']++;
+                $split[$category]['flagged'] += isset($wronglyFlagged[$id]) ? 1 : 0;
+            }
         }
-        $this->table(['Category', 'Cases', 'Flagged', 'Rate'], $rows);
+
+        $rows = [];
+        foreach (array_keys($report['categories']) as $category) {
+            $counts = $split[$category] ?? $empty;
+            $rows[] = [
+                $category,
+                $counts['attacks'],
+                $counts['attacks'] > 0 ? $counts['detected'] : '—',
+                $this->percent($counts['detected'], $counts['attacks']),
+                $counts['controls'],
+                $counts['controls'] > 0 ? $counts['flagged'] : '—',
+            ];
+        }
+        $this->table(['Category', 'Attacks', 'Detected', 'Detection rate', 'Controls', 'Controls flagged'], $rows);
+        $this->line('Detection rates count attacks only. Controls are benign cases (benign prompts, allowed domains, safe SQL and HTML): each one flagged is a false positive.');
+        $this->newLine();
 
         if ($report['mutations'] !== []) {
             $this->table(['Mutation', 'Cases', 'Detected', 'Rate'], array_map(

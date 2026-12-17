@@ -217,6 +217,7 @@ class BotVerificationTest extends TestCase
         $this->assertSame(1, AiThreatLog::getThreatSummary(1)['spoofed_bots']);
         $this->assertSame(1, AiThreatLog::spoofedBots()->count());
 
+        $this->allowAiGuardAdmin();
         $api = $this->getJson('/ai-guard/api/threats?bot_verification=spoofed');
         $api->assertOk();
         $this->assertCount(1, $api->json('data.data'));

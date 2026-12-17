@@ -10,7 +10,7 @@ class AiGuardAuditVerify extends Command
     protected $signature = 'ai-guard:audit-verify
         {--from= : Start at this log ID}';
 
-    protected $description = 'Check the tamper-evident hash chain of the threat log';
+    protected $description = 'Check the threat log hash chain for edited, deleted, reordered or truncated chained rows';
 
     public function handle(AuditChain $chain): int
     {

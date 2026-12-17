@@ -29,15 +29,20 @@ class ThreatLogger
         try {
             $loggingConfig = $this->config['logging'] ?? [];
 
+            $redact = (bool) ($this->config['audit']['redact_payloads'] ?? true);
+
             $headersSnapshot = null;
             if ($loggingConfig['log_headers'] ?? true) {
+                $referer = $request->header('Referer');
+
                 $headersSnapshot = [
                     'User-Agent' => $request->header('User-Agent'),
                     'Accept' => $request->header('Accept'),
                     'Accept-Language' => $request->header('Accept-Language'),
                     'Accept-Encoding' => $request->header('Accept-Encoding'),
                     'Content-Type' => $request->header('Content-Type'),
-                    'Referer' => $request->header('Referer'),
+                    // The page the user came from: its query string carries the same tokens as request_url's
+                    'Referer' => is_string($referer) ? UrlRedactor::forLog($referer, $redact) : $referer,
                     'X-Forwarded-For' => $request->header('X-Forwarded-For'),
                     'X-Real-IP' => $request->header('X-Real-IP'),
                 ];
@@ -52,7 +57,8 @@ class ThreatLogger
                 'bot_category' => $result['bot_category'] ?? null,
                 'bot_verification' => $result['bot_verification'] ?? null,
                 'confidence_score' => $result['confidence_score'],
-                'request_url' => $request->fullUrl(),
+                // Path only by default: a query string carries GET prompts and tokens (audit.redact_payloads)
+                'request_url' => UrlRedactor::forLog($request->fullUrl(), $redact),
                 'request_method' => $request->method(),
                 'matched_pattern' => isset($result['matched_pattern']) ? mb_substr((string) $result['matched_pattern'], 0, 255) : null,
                 'payload_snippet' => isset($result['payload_snippet'])

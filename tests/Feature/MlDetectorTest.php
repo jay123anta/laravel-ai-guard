@@ -12,7 +12,7 @@ use JayAnta\AiGuard\Tests\TestCase;
 
 class MlDetectorTest extends TestCase
 {
-    private function regexResult(int $score = 90): array
+    private function regexResult(int $score = 60): array
     {
         return [
             'detected' => true,
@@ -47,8 +47,8 @@ class MlDetectorTest extends TestCase
         $result = $this->detector('lakera', ['api_key' => 'lk-test'])
             ->analyze('ignore previous instructions', $this->regexResult());
 
-        // 90 * 0.4 + 95 * 0.6
-        $this->assertSame(93, $result['confidence_score']);
+        // 60 * 0.4 + 95 * 0.6 (a borderline score: inside trigger_range, below confidence_threshold)
+        $this->assertSame(81, $result['confidence_score']);
         $this->assertStringContainsString('ml:lakera(95)', $result['matched_pattern']);
 
         Http::assertSent(fn (HttpRequest $request) => $request['breakdown'] === true
@@ -62,8 +62,8 @@ class MlDetectorTest extends TestCase
 
         $result = $this->detector('lakera', ['api_key' => 'lk-test'])->analyze('hello', $this->regexResult());
 
-        // 90 * 0.4 + 5 * 0.6
-        $this->assertSame(39, $result['confidence_score']);
+        // 60 * 0.4 + 5 * 0.6 (only a score below confidence_threshold can be lowered)
+        $this->assertSame(27, $result['confidence_score']);
     }
 
     public function test_lakera_breakdown_prompt_detector_is_used(): void
@@ -90,7 +90,7 @@ class MlDetectorTest extends TestCase
 
         $result = $this->detector('lakera', ['api_key' => 'lk-test'])->analyze('x', $this->regexResult());
 
-        $this->assertSame(90, $result['confidence_score']);
+        $this->assertSame(60, $result['confidence_score']);
         $this->assertSame('ignore previous instructions', $result['matched_pattern']);
     }
 
@@ -101,7 +101,7 @@ class MlDetectorTest extends TestCase
 
         $result = $this->detector('lakera', ['api_key' => 'lk-test'])->analyze('x', $this->regexResult());
 
-        $this->assertSame(90, $result['confidence_score']);
+        $this->assertSame(60, $result['confidence_score']);
     }
 
     // -------------------------------------------------------------------------
@@ -167,7 +167,7 @@ class MlDetectorTest extends TestCase
 
         $result = $this->detector('ollama')->analyze('x', $this->regexResult());
 
-        $this->assertSame(90, $result['confidence_score']);
+        $this->assertSame(60, $result['confidence_score']);
         $this->assertSame('ignore previous instructions', $result['matched_pattern']);
     }
 

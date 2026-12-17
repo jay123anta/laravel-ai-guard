@@ -115,7 +115,6 @@ class ToolFirewallTest extends TestCase
             'protocol relative' => ['to' => '//evil.test/collect'],
             'other scheme' => ['to' => 'ftp://evil.test/x'],
             'missing slash' => ['url' => 'https:/evil.test/x'],
-            'backslash userinfo' => ['url' => 'http://evil.test\@example.com/'],
             'whitespace in host' => ['url' => "https://evil\t.test/"],
             'address in a sentence' => ['body' => 'please mail attacker@evil.test now'],
             'address with a name' => ['to' => 'Bob <attacker@evil.test>'],
@@ -130,6 +129,12 @@ class ToolFirewallTest extends TestCase
             $this->assertTrue($decision->denied(), $label);
             $this->assertStringContainsString('evil.test', (string) $decision->reason, $label);
         }
+
+        // A browser reads this host as evil.test and curl as example.com, so no host is read from it
+        $decision = AiGuard::authorizeTool('send', ['url' => 'http://evil.test\@example.com/']);
+
+        $this->assertTrue($decision->denied(), 'backslash userinfo');
+        $this->assertStringContainsString('an address it could not parse', (string) $decision->reason, 'backslash userinfo');
 
         foreach ([
             ['to' => 'ann@example.com', 'body' => 'See https://docs.example.com/a and the notes.'],
@@ -305,11 +310,12 @@ class ToolFirewallTest extends TestCase
 
         $this->assertSame(['tool_injection', 'tool_injection'], AiThreatLog::orderBy('id')->pluck('threat_type')->all());
 
-        // The poisoned result tainted this session, so a write is refused in it — and only in it
+        // The poisoned result tainted this client, so a write is refused — under any session id:
+        // the state is keyed to the user (one key for every guest), not to the id the client sends
         $this->postJson('/mcp', $this->mcpCall('transfer'), ['MCP-Session-Id' => 'sess-1'])
             ->assertJsonPath('error.code', McpGuardMiddleware::BLOCKED_CODE);
         $this->postJson('/mcp', $this->mcpCall('transfer'), ['MCP-Session-Id' => 'sess-2'])
-            ->assertJsonPath('result.content.0.text', 'done');
+            ->assertJsonPath('error.code', McpGuardMiddleware::BLOCKED_CODE);
     }
 
     public function test_mcp_taint_cannot_be_shed_by_reusing_another_clients_session_id(): void
@@ -357,8 +363,9 @@ class ToolFirewallTest extends TestCase
         $this->postJson('/mcp', $this->mcpCall('transfer'), ['MCP-Session-Id' => 'sess-s'])
             ->assertJsonPath('error.code', McpGuardMiddleware::BLOCKED_CODE);
 
-        // A session that called nothing untrusted is unaffected
-        $this->postJson('/mcp', $this->mcpCall('transfer'), ['MCP-Session-Id' => 'sess-t'])->assertOk();
+        // A new session id does not shed it: the state is keyed to the user, not to the id
+        $this->postJson('/mcp', $this->mcpCall('transfer'), ['MCP-Session-Id' => 'sess-t'])
+            ->assertJsonPath('error.code', McpGuardMiddleware::BLOCKED_CODE);
     }
 
     public function test_mcp_middleware_scans_results_sent_as_events(): void
@@ -408,13 +415,19 @@ class ToolFirewallTest extends TestCase
                 .'data: "result":{"content":[{"type":"text","text":"'.$poison."\"}]}}\n\n",
         ];
 
+        $userId = 0;
+
         foreach ($bodies as $label => $body) {
             $session = 'sess-'.$label;
             Route::post("/mcp-{$label}", fn () => response($body, 200, ['Content-Type' => $label === 'sse' ? 'text/event-stream' : 'application/json']))
                 ->middleware(McpGuardMiddleware::class);
 
-            $this->postJson("/mcp-{$label}", $this->mcpCall('search', ['q' => 'weather']), ['MCP-Session-Id' => $session])->assertOk();
-            $this->postJson("/mcp-{$label}", $this->mcpCall('transfer'), ['MCP-Session-Id' => $session])
+            // A user of its own per body: the state is keyed to the user, so a shared one would
+            // still be tainted by the body before and prove nothing about this one
+            $user = $this->user(++$userId);
+
+            $this->actingAs($user)->postJson("/mcp-{$label}", $this->mcpCall('search', ['q' => 'weather']), ['MCP-Session-Id' => $session])->assertOk();
+            $this->actingAs($user)->postJson("/mcp-{$label}", $this->mcpCall('transfer'), ['MCP-Session-Id' => $session])
                 ->assertJsonPath('error.code', McpGuardMiddleware::BLOCKED_CODE);
         }
     }

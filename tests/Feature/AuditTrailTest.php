@@ -172,6 +172,7 @@ class AuditTrailTest extends TestCase
         AiGuard::log($this->threat('a'));
         AiGuard::log($this->threat('b'));
 
+        $this->allowAiGuardAdmin();
         $this->deleteJson('/ai-guard/api/flush?confirm=yes')->assertOk();
         $this->assertSame(0, AiThreatLog::count());
         $this->artisan('ai-guard:audit-verify')->assertSuccessful();
@@ -191,6 +192,7 @@ class AuditTrailTest extends TestCase
         $this->travel(3)->hours();
         AiGuard::log($this->threat('c'));
 
+        $this->allowAiGuardAdmin();
         $this->deleteJson('/ai-guard/api/flush?confirm=yes&hours=2')->assertOk()->assertJsonPath('message', '2 records deleted');
 
         AiGuard::log($this->threat('d'));
@@ -259,6 +261,8 @@ class AuditTrailTest extends TestCase
 
     public function test_prune_needs_a_retention_period(): void
     {
+        config()->set('ai-guard.audit.retention_days', null);
+
         $this->artisan('ai-guard:prune')->expectsOutputToContain('Set --days=N')->assertFailed();
 
         config()->set('ai-guard.audit.retention_days', 30);

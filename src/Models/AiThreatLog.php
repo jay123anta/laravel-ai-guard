@@ -282,6 +282,7 @@ class AiThreatLog extends Model
             'tool_call_held' => 'Tool Call Held for Approval',
             'mcp_tool_changed' => 'MCP Tool Changed',
             'mcp_server_blocked' => 'MCP Server Blocked',
+            'mcp_batch_too_large' => 'MCP Batch Too Large',
             'unsafe_sql' => 'Unsafe SQL',
             'ai_agent_denied' => 'AI Agent Denied',
             default => ucfirst(str_replace('_', ' ', $this->threat_type ?? 'Unknown')),

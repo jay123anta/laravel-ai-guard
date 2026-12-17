@@ -12,6 +12,15 @@ class McpGuardTest extends TestCase
 {
     private const SERVER = 'https://mcp.example.com/mcp';
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // These tests cover pinning from first sight on, which is off by default since 4.0;
+        // McpTrustOnFirstUseTest covers the default
+        $this->mcp(['trust_on_first_use' => true]);
+    }
+
     private function tools(string $searchDescription = 'Search the docs.'): array
     {
         return [

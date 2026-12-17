@@ -4,10 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Guard — Threat Dashboard</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>
+    {{-- Nothing loads from another host. The styles are compiled with the package
+         (resources/dist/dashboard.css) and served inline; the refresh script is inline too. Both
+         carry the CSP nonce (@aiNonce), and the page uses no style="" attributes, so it runs
+         under a policy with no 'unsafe-inline'. --}}
+    <style nonce="@aiNonce">{!! $styles ?? '' !!}</style>
 </head>
-<body class="bg-[#0f172a] text-slate-200 min-h-screen" x-data="{ init() { setInterval(() => location.reload(), 30000) } }" x-init="init()">
+<body class="bg-[#0f172a] text-slate-200 min-h-screen" data-refresh-url="{{ route('ai-guard.dashboard.data') }}">
 
     <!-- Navbar -->
     <nav class="bg-slate-800 border-b border-slate-700 px-6 py-4">
@@ -18,7 +21,8 @@
             </div>
             <div>
                 @php
-                    $mode = config('ai-guard.mode', 'log_only');
+                    // Read as the middleware reads it: ' Block ' blocks, so the badge says Block
+                    $mode = \JayAnta\AiGuard\Support\Mode::current();
                 @endphp
                 @if($mode === 'block')
                     <span class="rounded-full px-3 py-1 text-xs font-medium bg-red-500/20 text-red-400 border border-red-500/30">Mode: Block</span>
@@ -37,27 +41,27 @@
         <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
             <div class="bg-slate-800 rounded-lg p-4 border border-slate-700">
                 <p class="text-sm text-slate-400">Total Threats</p>
-                <p class="text-2xl font-bold text-blue-400">{{ $stats['total'] }}</p>
+                <p class="text-2xl font-bold text-blue-400" data-stat="total">{{ $stats['total'] }}</p>
             </div>
             <div class="bg-slate-800 rounded-lg p-4 border border-slate-700">
                 <p class="text-sm text-slate-400">AI Crawlers</p>
-                <p class="text-2xl font-bold text-purple-400">{{ $stats['ai_crawlers'] }}</p>
+                <p class="text-2xl font-bold text-purple-400" data-stat="ai_crawlers">{{ $stats['ai_crawlers'] }}</p>
             </div>
             <div class="bg-slate-800 rounded-lg p-4 border border-slate-700">
                 <p class="text-sm text-slate-400">Prompt Injections</p>
-                <p class="text-2xl font-bold text-red-400">{{ $stats['prompt_injections'] }}</p>
+                <p class="text-2xl font-bold text-red-400" data-stat="prompt_injections">{{ $stats['prompt_injections'] }}</p>
             </div>
             <div class="bg-slate-800 rounded-lg p-4 border border-slate-700">
                 <p class="text-sm text-slate-400">Data Harvesters</p>
-                <p class="text-2xl font-bold text-orange-400">{{ $stats['data_harvesters'] }}</p>
+                <p class="text-2xl font-bold text-orange-400" data-stat="data_harvesters">{{ $stats['data_harvesters'] }}</p>
             </div>
             <div class="bg-slate-800 rounded-lg p-4 border border-slate-700">
                 <p class="text-sm text-slate-400">Blocked</p>
-                <p class="text-2xl font-bold text-red-400">{{ $stats['blocked'] }}</p>
+                <p class="text-2xl font-bold text-red-400" data-stat="blocked">{{ $stats['blocked'] }}</p>
             </div>
             <div class="bg-slate-800 rounded-lg p-4 border border-slate-700">
                 <p class="text-sm text-slate-400">Rate Limited</p>
-                <p class="text-2xl font-bold text-yellow-400">{{ $stats['rate_limited'] }}</p>
+                <p class="text-2xl font-bold text-yellow-400" data-stat="rate_limited">{{ $stats['rate_limited'] }}</p>
             </div>
         </div>
 
@@ -76,7 +80,7 @@
                                 <th class="px-5 py-3 text-right">Count</th>
                             </tr>
                         </thead>
-                        <tbody>
+                        <tbody data-rows="sources">
                             @forelse($topSources as $source)
                                 <tr class="border-b border-slate-700/50 hover:bg-slate-700">
                                     <td class="px-5 py-3">{{ $source->threat_source ?? 'Unknown' }}</td>
@@ -106,7 +110,7 @@
                                 <th class="px-5 py-3 text-right">Max Confidence</th>
                             </tr>
                         </thead>
-                        <tbody>
+                        <tbody data-rows="ips">
                             @forelse($topIps as $ip)
                                 <tr class="border-b border-slate-700/50 hover:bg-slate-700">
                                     <td class="px-5 py-3 font-mono">{{ $ip->ip_address }}</td>
@@ -142,7 +146,7 @@
                             <th class="px-5 py-3">Pattern</th>
                         </tr>
                     </thead>
-                    <tbody>
+                    <tbody data-rows="recent">
                         @forelse($recentThreats as $threat)
                             <tr class="border-b border-slate-700/50 hover:bg-slate-700">
                                 <td class="px-5 py-3 text-slate-400 whitespace-nowrap">{{ $threat->created_at->format('H:i:s') }}</td>
@@ -200,10 +204,117 @@
         <!-- Bottom Info Bar -->
         <div class="flex flex-col sm:flex-row items-center justify-between text-sm text-slate-500 border-t border-slate-700 pt-4">
             <p>Monitoring {{ $detectorInfo['crawler_patterns_count'] }} crawler patterns &middot; {{ $detectorInfo['prompt_patterns'] }} injection patterns</p>
-            <p>Last updated: {{ now()->format('H:i:s') }}</p>
+            <p>Last updated: <span data-updated>{{ now()->format('H:i:s') }}</span></p>
         </div>
 
     </div>
+
+    <script nonce="@aiNonce">
+        // Refreshes the counters and tables every 30 seconds from the dashboard's data route.
+        // Payloads, sources, IPs and patterns are attacker controlled: every value is set with
+        // textContent, and nothing from the server is ever parsed as HTML.
+        (() => {
+            const url = document.body.dataset.refreshUrl;
+
+            // Every class the script sets. They are the classes of the rows above, so the
+            // compiled CSS already has them.
+            const CLASS = {
+                row: 'border-b border-slate-700/50 hover:bg-slate-700',
+                cell: 'px-5 py-3',
+                mono: 'px-5 py-3 font-mono',
+                count: 'px-5 py-3 text-right font-mono',
+                time: 'px-5 py-3 text-slate-400 whitespace-nowrap',
+                pattern: 'px-5 py-3 text-slate-400 truncate max-w-xs',
+                empty: 'px-5 py-6 text-center text-slate-500',
+                emptyRecent: 'px-5 py-8 text-center text-slate-500',
+                badge: 'rounded-full px-2 py-1 text-xs font-medium',
+                category: 'block mt-1 text-xs text-slate-500',
+                flag: 'inline-block mt-1 rounded-full px-2 py-0.5 text-xs font-medium',
+                red: 'bg-red-500/20 text-red-400',
+                orange: 'bg-orange-500/20 text-orange-400',
+                yellow: 'bg-yellow-500/20 text-yellow-400',
+                green: 'bg-green-500/20 text-green-400',
+                purple: 'bg-purple-500/20 text-purple-400',
+                slate: 'bg-slate-500/20 text-slate-400',
+            };
+            const TYPE_TONE = { ai_crawler: 'purple', prompt_injection: 'red', data_harvester: 'orange' };
+            const ACTION_TONE = { blocked: 'red', rate_limited: 'yellow' };
+            const STATS = ['total', 'ai_crawlers', 'prompt_injections', 'data_harvesters', 'blocked', 'rate_limited'];
+
+            const el = (tag, className, text) => {
+                const node = document.createElement(tag);
+                node.className = className;
+                if (text !== undefined && text !== null) {
+                    node.textContent = String(text);
+                }
+                return node;
+            };
+            const cell = (className, ...children) => {
+                const td = el('td', className);
+                td.append(...children);
+                return td;
+            };
+            const row = (...cells) => {
+                const tr = el('tr', CLASS.row);
+                tr.append(...cells);
+                return tr;
+            };
+            const emptyRow = (columns, className, text) => {
+                const td = el('td', className, text);
+                td.colSpan = columns;
+                const tr = document.createElement('tr');
+                tr.append(td);
+                return tr;
+            };
+            const fill = (name, rows, empty) => {
+                document.querySelector('[data-rows="' + name + '"]').replaceChildren(...(rows.length > 0 ? rows : [empty]));
+            };
+            const confidenceTone = (score) => (score >= 90 ? 'red' : (score >= 70 ? 'yellow' : 'green'));
+
+            const threatRow = (threat) => {
+                const type = cell(CLASS.cell, el('span', CLASS.badge + ' ' + CLASS[TYPE_TONE[threat.type] || 'slate'], threat.type_label));
+                if (threat.bot_category) {
+                    type.append(el('span', CLASS.category, threat.bot_category));
+                }
+                if (threat.verification === 'spoofed') {
+                    type.append(el('span', CLASS.flag + ' ' + CLASS.red, 'Spoofed'));
+                } else if (threat.verification === 'verified') {
+                    type.append(el('span', CLASS.flag + ' ' + CLASS.green, 'Verified'));
+                }
+
+                return row(
+                    el('td', CLASS.time, threat.time),
+                    el('td', CLASS.mono, threat.ip),
+                    type,
+                    el('td', CLASS.cell, threat.source ?? '—'),
+                    cell(CLASS.cell, el('span', CLASS.badge + ' ' + CLASS[confidenceTone(threat.confidence)], threat.confidence)),
+                    cell(CLASS.cell, el('span', CLASS.badge + ' ' + CLASS[ACTION_TONE[threat.action] || 'slate'], threat.action_label)),
+                    el('td', CLASS.pattern, threat.pattern ?? '—'),
+                );
+            };
+
+            const refresh = async () => {
+                if (document.hidden) {
+                    return;
+                }
+                const response = await fetch(url, { headers: { Accept: 'application/json' } });
+                if (!response.ok) {
+                    return;
+                }
+                const data = await response.json();
+
+                for (const key of STATS) {
+                    document.querySelector('[data-stat="' + key + '"]').textContent = String(data.stats[key] ?? 0);
+                }
+                fill('sources', data.top_sources.map((source) => row(el('td', CLASS.cell, source.source), el('td', CLASS.count, source.total))), emptyRow(2, CLASS.empty, 'No threats detected'));
+                fill('ips', data.top_ips.map((ip) => row(el('td', CLASS.mono, ip.ip), el('td', CLASS.count, ip.total), el('td', CLASS.count, ip.confidence))), emptyRow(3, CLASS.empty, 'No threats detected'));
+                fill('recent', data.recent.map(threatRow), emptyRow(7, CLASS.emptyRecent, 'No threats in the last 24 hours'));
+                document.querySelector('[data-updated]').textContent = data.updated_at;
+            };
+
+            setInterval(() => refresh().catch(() => {}), 30000);
+        })();
+    </script>
 
 </body>
 </html>

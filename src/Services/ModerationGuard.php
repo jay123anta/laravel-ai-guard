@@ -22,6 +22,10 @@ class ModerationGuard
 
     private array $config;
 
+    private bool $warnedMissingSetting = false;
+
+    private bool $warnedUnknownDriver = false;
+
     public function __construct(array $config)
     {
         $this->config = $config;
@@ -43,9 +47,10 @@ class ModerationGuard
 
         $driver = (string) ($this->option('driver') ?? 'openai');
 
-        // A driver name nothing answers to is a configuration mistake, not an outage: say so,
-        // and let fail_closed decide what happens to the request
-        if (! in_array($driver, ['openai', 'ollama', 'custom'], true)) {
+        // A driver name nothing answers to is a configuration mistake, not an outage: say so once
+        // per instance (as the missing-key warning), and let fail_closed decide what happens
+        if (! in_array($driver, ['openai', 'ollama', 'custom'], true) && ! $this->warnedUnknownDriver) {
+            $this->warnedUnknownDriver = true;
             Log::warning('AI Guard: unknown moderation driver; no moderation was performed.', ['driver' => $driver]);
         }
 
@@ -85,6 +90,8 @@ class ModerationGuard
     {
         $cfg = $this->driverConfig('openai');
         if (empty($cfg['api_key'])) {
+            $this->warnMissingSetting('openai', 'api_key');
+
             return null;
         }
 
@@ -176,6 +183,8 @@ class ModerationGuard
     {
         $cfg = $this->driverConfig('custom');
         if (empty($cfg['url'])) {
+            $this->warnMissingSetting('custom', 'url');
+
             return null;
         }
 
@@ -258,6 +267,25 @@ class ModerationGuard
             'matched_pattern' => null,
             'categories' => [],
         ];
+    }
+
+    /**
+     * A driver without the setting it needs is handled like an unreachable provider (fail_closed
+     * decides), and logged once per instance: once per request under PHP-FPM, once per worker
+     * under Octane and queue workers.
+     */
+    private function warnMissingSetting(string $driver, string $setting): void
+    {
+        if ($this->warnedMissingSetting) {
+            return;
+        }
+
+        $this->warnedMissingSetting = true;
+        $outcome = $this->option('fail_closed')
+            ? 'each text is treated as flagged (fail_closed is true)'
+            : 'each text is let through unmoderated (fail_closed is false)';
+
+        Log::warning("AI Guard: moderation is enabled with the {$driver} driver, but llm_guard.moderation.drivers.{$driver}.{$setting} is not set, so no moderation is performed: {$outcome}, as when the provider is unreachable.");
     }
 
     private function driverConfig(string $driver): array

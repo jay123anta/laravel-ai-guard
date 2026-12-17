@@ -129,6 +129,100 @@ jobs:
       - name: Run tests
         run: vendor/bin/phpunit
 
+  # The suite runs on SQLite in memory unless AI_GUARD_TEST_DB_* name another database
+  # (tests/TestCase.php). These jobs cover what SQLite does not check: the driver-specific SQL
+  # (timeline buckets, read-only transactions for model-written SQL) and column limits.
+  mysql:
+    runs-on: ubuntu-latest
+    name: MySQL 8.4 — PHP 8.3, Laravel 12
+
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: ai_guard_test
+          MYSQL_ROOT_PASSWORD: password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -ppassword"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+    env:
+      AI_GUARD_TEST_DB_DRIVER: mysql
+      AI_GUARD_TEST_DB_HOST: 127.0.0.1
+      AI_GUARD_TEST_DB_PORT: 3306
+      AI_GUARD_TEST_DB_DATABASE: ai_guard_test
+      AI_GUARD_TEST_DB_USERNAME: root
+      AI_GUARD_TEST_DB_PASSWORD: password
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3, pdo_mysql
+          coverage: none
+
+      - name: Install dependencies
+        run: |
+          composer require "laravel/framework:12.*" "orchestra/testbench:10.*" --no-interaction --no-update
+          composer update --prefer-dist --no-interaction
+
+      - name: Run the Feature and Regression suites
+        run: vendor/bin/phpunit --testsuite Feature,Regression
+
+  pgsql:
+    runs-on: ubuntu-latest
+    name: PostgreSQL 16 — PHP 8.3, Laravel 12
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: ai_guard_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+    env:
+      AI_GUARD_TEST_DB_DRIVER: pgsql
+      AI_GUARD_TEST_DB_HOST: 127.0.0.1
+      AI_GUARD_TEST_DB_PORT: 5432
+      AI_GUARD_TEST_DB_DATABASE: ai_guard_test
+      AI_GUARD_TEST_DB_USERNAME: postgres
+      AI_GUARD_TEST_DB_PASSWORD: password
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3, pdo_pgsql
+          coverage: none
+
+      - name: Install dependencies
+        run: |
+          composer require "laravel/framework:12.*" "orchestra/testbench:10.*" --no-interaction --no-update
+          composer update --prefer-dist --no-interaction
+
+      - name: Run the Feature and Regression suites
+        run: vendor/bin/phpunit --testsuite Feature,Regression
+
   static-analysis:
     runs-on: ubuntu-latest
     name: PHPStan

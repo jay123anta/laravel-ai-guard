@@ -10,6 +10,7 @@ use JayAnta\AiGuard\Services\ConversationGuard;
 use JayAnta\AiGuard\Services\ModerationGuard;
 use JayAnta\AiGuard\Services\TokenBudget;
 use JayAnta\AiGuard\Services\TopicGuard;
+use JayAnta\AiGuard\Support\Mode;
 use JayAnta\AiGuard\Support\ThreatLogger;
 
 /**
@@ -42,11 +43,12 @@ class LlmRouteMiddleware
         }
 
         $texts = $this->inputTexts($request);
+        $reservation = null;
 
         if ($this->budget->isEnabled()) {
             $subject = $this->budget->subject($request->user(), $request->ip());
             $estimate = $this->budget->estimateTokens(implode("\n", $texts));
-            $decision = $this->budget->consume($subject, $estimate, $tier);
+            $decision = $this->budget->consumeCall($subject, $estimate, $tier, $this->maxTokens($request));
 
             if (! $decision->allowed) {
                 $this->report($request, [
@@ -54,7 +56,7 @@ class LlmRouteMiddleware
                     'threat_type' => 'llm_budget_exceeded',
                     'threat_source' => $subject,
                     'confidence_score' => 100,
-                    'matched_pattern' => "{$tier}: {$decision->limit} ({$decision->used} of {$decision->max})",
+                    'matched_pattern' => "{$tier}: {$decision->summary()}",
                 ], 'blocked');
 
                 $response = response()->json([
@@ -73,7 +75,8 @@ class LlmRouteMiddleware
 
             // So AiGuard::recordUsage() can settle this estimate against the real count later
             // in the request instead of charging the input a second time
-            $request->attributes->set(TokenBudget::RESERVATION_ATTRIBUTE, ['subject' => $subject, 'tier' => $tier, 'tokens' => $estimate]);
+            $reservation = $decision->reservationId();
+            $request->attributes->set(TokenBudget::RESERVATION_ATTRIBUTE, ['subject' => $subject, 'tier' => $tier, 'tokens' => $estimate, 'reservation' => $reservation]);
         }
 
         if ($texts !== []) {
@@ -94,6 +97,9 @@ class LlmRouteMiddleware
                 $this->report($request, $result, $action);
 
                 if ($action === 'blocked') {
+                    // The model is never called, so the cost reserved for it is given back
+                    $this->releaseReservation($reservation);
+
                     return response()->json([
                         'error' => 'Access denied',
                         'message' => 'Request blocked by AI Guard',
@@ -103,7 +109,43 @@ class LlmRouteMiddleware
             }
         }
 
-        return $next($request);
+        try {
+            $response = $next($request);
+        } catch (\Throwable $e) {
+            $this->releaseReservation($reservation);
+
+            throw $e;
+        }
+
+        // The router renders an exception from the app (a provider error, a timeout) into a
+        // response that carries it. A call that failed before recordUsage() settled its
+        // reservation gives the reserved cost back; one already settled is left as recorded.
+        if (is_object($response) && ($response->exception ?? null) instanceof \Throwable) {
+            $this->releaseReservation($reservation);
+        }
+
+        return $response;
+    }
+
+    private function releaseReservation(?string $reservation): void
+    {
+        if ($reservation !== null) {
+            $this->budget->releaseReservation($reservation);
+        }
+    }
+
+    /**
+     * The reply cap the client sent (max_tokens), when it is above the configured default. It
+     * can only raise the cost reserved for the call: the app may not pass it on to the
+     * provider, so a smaller value is not trusted to shrink the reservation.
+     */
+    private function maxTokens(Request $request): ?int
+    {
+        $requested = $request->input('max_tokens');
+
+        return is_numeric($requested) && (int) $requested > $this->budget->defaultMaxTokens()
+            ? (int) $requested
+            : null;
     }
 
     private function observeConversation(Request $request, string $text): array
@@ -119,7 +161,7 @@ class LlmRouteMiddleware
 
     private function action(array $result): string
     {
-        $blocks = config('ai-guard.mode') === 'block'
+        $blocks = Mode::blocks()
             && $result['confidence_score'] >= (int) (config('ai-guard.confidence_threshold') ?? 70);
 
         return $blocks ? 'blocked' : 'logged';

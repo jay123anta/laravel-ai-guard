@@ -84,6 +84,7 @@ class BotTaxonomyTest extends TestCase
         $this->visit('Claude-User/1.0');
         $this->visit('Perplexity-User/1.0');
 
+        $this->allowAiGuardAdmin();
         $response = $this->getJson('/ai-guard/api/threats?bot_category=ai_agents');
 
         $response->assertOk();

@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use JayAnta\AiGuard\Support\DnsResolver;
+use JayAnta\AiGuard\Support\DnsSingleFlight;
 
 /**
  * Web Bot Auth: HTTP Message Signatures (RFC 9421) plus a Signature-Agent key
@@ -43,10 +44,14 @@ class WebBotAuthVerifier
 
     private DnsResolver $dns;
 
+    // The resolver's lookups, shared between requests and bounded by dns_timeout_seconds
+    private DnsSingleFlight $lookups;
+
     public function __construct(array $config, ?DnsResolver $dns = null)
     {
         $this->config = $config;
         $this->dns = $dns ?? new DnsResolver;
+        $this->lookups = new DnsSingleFlight($this->dns, DnsSingleFlight::timeoutFrom($config));
     }
 
     /**
@@ -82,7 +87,8 @@ class WebBotAuthVerifier
 
         $signatures = $this->parseDictionary($signatureHeader);
 
-        if ($label === null || $parsed === null || ! isset($signatures[$label])) {
+        // $label and $parsed are set together, from a member that parsed: one is null only if both are
+        if ($label === null || ! isset($signatures[$label])) {
             return $this->result(self::UNSUPPORTED, detail: 'malformed Signature-Input');
         }
 
@@ -261,7 +267,8 @@ class WebBotAuthVerifier
             return false;
         }
 
-        $ips = $this->dns->forward($host);
+        // No answer within dns_timeout_seconds counts as no address: the directory is not fetched
+        $ips = $this->lookups->forward($host);
         if ($ips === []) {
             return false;
         }

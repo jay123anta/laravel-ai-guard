@@ -5,6 +5,26 @@ All notable changes to `jayanta/laravel-ai-guard` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.0](https://github.com/jay123anta/laravel-ai-guard/compare/v4.0.0...v4.1.0) — 2026-12-29
+
+A minor release: everything new is off by default, and no migration or config change is needed. It adds trap memory to the honeypot and signatures for the ARTEX penetration-testing agent, closes a DNS-rebinding window in Web Bot Auth (only with `allow_any_agent` on), and stops the budget-store check from reading the cache on every request.
+
+### Added
+
+- **Trap memory**, off by default: `honeypot.block_minutes` (`null`). After a request to a trap path, every request from the same address counts as a trap hit for that many minutes: blocked in `block` mode, rate limited in `rate_limit` mode, logged in `log_only`. Remembered requests are logged as `honeypot_trap` with `threat_source` `honeypot_memory`. The time runs from the latest trap hit, and whitelisted addresses are never remembered. With it on, the middleware reads the cache on every request, and clients that share an address share the memory (see docs/detection.md, Trap memory). A value that is not `null` or a whole number from 1 to 525,600 turns it off, with a warning in the log once per process.
+- **Signatures for ARTEX**, an autonomous penetration-testing agent, read from its source: `ARTEX-Assessment` (the label an assessment opts in to, `ARTEX-Assessment/1.0`, with an optional ` (engagement=…)`) is a malicious bot (95), like sqlmap and nuclei. `norma/` (`norma/0.4`, the WebFetch tool of the Norma agent framework, which ARTEX and other agents built on it use to read a page) is a user-triggered AI agent (60): logged, not blocked at the default threshold. ARTEX's other tools send their own User-Agents (curl, nuclei, sqlmap and ffuf are already listed), and its operator can set any User-Agent, so these catch only the defaults. Two strings reported elsewhere for ARTEX (`artex-enrich/1.0`, `ArtEx/1.0`) were not found in its source and are not listed.
+- A test runs the bundled red-team corpus through every encoding (`ai-guard:redteam --mutations=all`) and holds its result: 406 attacks, all detected, and none of the 35 benign prompts flagged. Only the basic encodings were tested before.
+- CI runs the budget counters, the reservation locks and the DNS lookup lock in parallel processes on a Redis server, where counters take no lock. Before, those tests ran only on the file store, and Redis was checked with a stand-in that never connected. The tests skip without a server (see CONTRIBUTING.md).
+
+### Security
+
+- **Web Bot Auth resolves an untrusted agent's host once** (backlog from the 3.0.0 review; only with `web_bot_auth.allow_any_agent` on, off by default). The `Signature-Agent` host was resolved to check that all its addresses are public, and then resolved again by the HTTP client to fetch its key directory, so a DNS-rebinding host could answer a public address to the check and an internal one to the fetch. The fetch is now pinned to the addresses that were checked (`CURLOPT_RESOLVE`, with the agent's port; IPv6 addresses in brackets). Trusted agents and `directory_overrides` are fetched as before. The pin needs PHP's curl extension, which Laravel's HTTP client uses when it is installed; without it the host is resolved again.
+
+### Changed
+
+- **The budget-store warning no longer reads the cache on every request.** 4.0.0 checked at boot whether budgets run on a store that needs locks, and under PHP-FPM every request boots the app: on a store other than Redis or Memcached, every request of the app, on any route, read the cache for the hourly marker. On the database store (the default on Laravel 11 and later) that was one query per request, measured on SQLite: 50 of 50 requests to a plain route, against none now. The check now runs the first time a call locks a budget counter. The warning, its wording, the hourly marker and `warn_on_lock_store` are unchanged; it just appears with the first budgeted call rather than at boot.
+- **The budget-store warning is no longer logged on the array store.** Its locks live in one process, so no call there waits on another request's lock, and it is the store test suites run on: now that the warning appears with the first budgeted call, it would land in the middle of a test and fail an app's own check that nothing was logged.
+
 ## [4.0.0](https://github.com/jay123anta/laravel-ai-guard/compare/v3.1.0...v4.0.0) — 2026-12-17
 
 A security release. It fixes the findings of a security audit of 3.1.0 (IDs AG-01 to AG-31 below) and of a pre-release AI security review of 4.0.0 (IDs AI-01 to AI-33); the findings that are still open are listed under Known limitations. The dashboard and API now refuse everyone until you say who may use them, budgets are counted atomically and reserve a call's cost before it runs, and settings that used to fail silently now say so in the log. Items 21 to 24 remove four scale defects that a performance review of 4.0.0 found. Read Breaking changes before you upgrade: most apps need to set `ai-guard.authorization`.

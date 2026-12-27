@@ -223,6 +223,48 @@ jobs:
       - name: Run the Feature and Regression suites
         run: vendor/bin/phpunit --testsuite Feature,Regression
 
+  # The tests in the redis group run the budget counters, the reservation locks and the DNS
+  # lookup lock in parallel processes on a Redis server. Elsewhere they skip: the main jobs run
+  # the same checks on the file and array stores, which lock every counter.
+  redis:
+    runs-on: ubuntu-latest
+    name: Redis 7 — PHP 8.3, Laravel 12
+
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+    env:
+      AI_GUARD_TEST_REDIS_HOST: 127.0.0.1
+      AI_GUARD_TEST_REDIS_PORT: 6379
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3, redis
+          coverage: none
+
+      - name: Install dependencies
+        run: |
+          composer require "laravel/framework:12.*" "orchestra/testbench:10.*" --no-interaction --no-update
+          composer update --prefer-dist --no-interaction
+
+      # A test that skips here (no server reached, no phpredis) fails the job instead of passing it
+      - name: Run the Redis tests
+        run: vendor/bin/phpunit --group redis --fail-on-skipped
+
   static-analysis:
     runs-on: ubuntu-latest
     name: PHPStan

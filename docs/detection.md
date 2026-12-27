@@ -106,7 +106,7 @@ Every pattern carries a weight. Strong signals ("ignore previous instructions", 
 ],
 ```
 
-- **Web Bot Auth** verifies HTTP Message Signatures (RFC 9421) against the agent's published key directory. Signed AI agents are identified even when they browse with an ordinary Chrome user-agent. A nonce is accepted once, but a signature without a nonce can be replayed until it expires, and a signature's own `expires` is not capped (see Known limitations in the [README](../README.md#known-limitations)). Untrusted agents' key directories are never fetched, and `allow_any_agent` still refuses private and internal hosts.
+- **Web Bot Auth** verifies HTTP Message Signatures (RFC 9421) against the agent's published key directory. Signed AI agents are identified even when they browse with an ordinary Chrome user-agent. A nonce is accepted once, but a signature without a nonce can be replayed until it expires, and a signature's own `expires` is not capped (see Known limitations in the [README](../README.md#known-limitations)). Untrusted agents' key directories are never fetched, and `allow_any_agent` still refuses private and internal hosts. Under `allow_any_agent`, the agent's host is resolved once: every address must be public, and the directory is fetched from those addresses only, so a host that answers differently the second time (DNS rebinding) cannot point the fetch at an internal address. The pin needs PHP's curl extension, which Laravel's HTTP client uses when it is installed; without it the client resolves the host again.
 - **Published IP ranges** — Google, Bing, OpenAI (GPTBot, OAI-SearchBot, ChatGPT-User), and Perplexity.
 - **Forward-confirmed reverse DNS** — the PTR record must end in the operator's domain *and* resolve back to the same IP.
 
@@ -122,12 +122,26 @@ No Google crawler (Googlebot, GoogleOther, Google-InspectionTool: any rule whose
 'honeypot' => [
     'enabled' => true,
     'trap_paths' => null,  // null = use default trap paths, or provide your own array
+    'block_minutes' => null,  // trap memory: null = off, or minutes from 1 to 525600
 ],
 ```
 
 Paths real users never visit — `/admin-backup`, `/wp-admin`, `/wp-login.php`, `/.env`, `/.git/config`, `/.aws/credentials`, `/phpinfo.php`, `/api/v1/users.json`, `/backup.sql`, and more. Any request to one scores 100.
 
 > **Note:** Honeypot paths are checked against the request path exactly, ignoring case. If your app has a real route at any of these paths, override `trap_paths` with your own array to avoid conflicts.
+
+### Trap memory
+
+A scanner or AI agent that requests a trap path usually goes on to request others. With `block_minutes` set, a trap hit is held against the client's address for that many minutes: every request from that address counts as a trap hit (score 100). It is blocked in `block` mode, rate limited in `rate_limit` mode and logged in `log_only`. Remembered requests are logged as `honeypot_trap` with `threat_source` `honeypot_memory`, and `matched_pattern` names the trap that was requested.
+
+The time runs from the latest trap hit. A request that is only remembered does not extend it, so a client that keeps retrying is let back in when the time runs out. Whitelisted addresses (`false_positives.whitelist_ips`) are never remembered. An invalid value (not `null` and not a whole number from 1 to 525,600) turns trap memory off, with a warning in the log once per process.
+
+Before you turn it on:
+
+- **Clients that share an address share the memory.** Behind an office network, a school or a mobile carrier's NAT, one client requesting a trap blocks the others for `block_minutes`. Start in `log_only` with a short time, such as 15 to 60 minutes, and look at what it would have blocked.
+- **The address is `$request->ip()`.** Behind a load balancer or CDN, set up Laravel's `TrustProxies`. Without it every client has the proxy's address, and one trap hit blocks everyone.
+- **Review the trap paths.** A path that your own monitoring, a partner or a tool you use requests would block it, and everything else from its address.
+- **It reads the cache on every request the middleware sees**, and writes once per trap hit. Use Redis or Memcached on busy apps. A cache error lets the request through, and the trap hit itself is still reported.
 
 ## Response Scanning
 

@@ -142,6 +142,32 @@ class BudgetCostReservationTest extends TestCase
     }
 
     /**
+     * The same on a Redis server, where the spend counters take no lock: each call's reservation
+     * is one atomic increment, checked against the total it returns
+     */
+    #[Group('redis')]
+    public function test_parallel_processes_on_redis_cannot_all_pass_the_global_cap(): void
+    {
+        $this->requireProcOpen();
+        $this->useSharedRedisStore();
+        $budgets = ['default_max_tokens' => 300, 'global_cost_per_day' => 1.00, 'tiers' => ['default' => [...self::NO_WINDOWS, 'cost_per_day' => null]]];
+        $this->budget($budgets)->record('user:seed', 330000, 0);
+        $this->assertEqualsWithDelta(0.99, $this->globalSpend(), 0.000001);
+
+        $jobs = [];
+        for ($i = 1; $i <= 10; $i++) {
+            $jobs[] = ['mode' => 'call', 'subject' => "user:{$i}", 'input_tokens' => 1000, 'output_tokens' => 300, 'latency_us' => 300_000];
+        }
+
+        $reports = $this->runBudgetWorkers($jobs, $budgets);
+        $admitted = array_sum(array_column($reports, 'allowed'));
+
+        $this->assertSame(1, $admitted, 'admitted across all workers: '.json_encode($reports));
+        $this->assertEqualsWithDelta(0.99 + self::RESERVATION, $this->globalSpend(), 0.000001, 'positive control: the admitted call recorded its cost');
+        $this->assertStringNotContainsString('was not acquired', $this->workerLog());
+    }
+
+    /**
      * Regression for AG-03 (a user at $4.95 of a $5.00 cap is refused when the call's reservation would pass it)
      */
     public function test_a_per_user_cap_refuses_a_call_whose_reservation_would_pass_it(): void

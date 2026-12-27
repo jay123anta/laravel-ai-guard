@@ -31,6 +31,8 @@ All three must pass in CI before a PR is merged.
 
 The suite runs on SQLite in memory and never makes real network calls (`Http::preventStrayRequests()`). To run it on MySQL or PostgreSQL, as CI does for the Feature and Regression suites, set `AI_GUARD_TEST_DB_DRIVER` (`mysql` or `pgsql`) and `AI_GUARD_TEST_DB_HOST`, `_PORT`, `_DATABASE`, `_USERNAME` and `_PASSWORD`. Use a database of its own: every test wipes it first.
 
+The tests in the `redis` group run budgets in parallel PHP processes on a Redis server, and skip without one. To run them, as CI does, install the phpredis extension and set `AI_GUARD_TEST_REDIS_HOST` (and `AI_GUARD_TEST_REDIS_PORT`, 6379 by default), then run `vendor/bin/phpunit --group redis`. They use database 15 of that server and empty it first.
+
 ## Guidelines
 
 - **Add tests** for any new detector, signature category, config option, or bug fix.

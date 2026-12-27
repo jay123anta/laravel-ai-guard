@@ -3,6 +3,7 @@
 namespace JayAnta\AiGuard\Services;
 
 use Closure;
+use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\MemcachedStore;
 use Illuminate\Cache\RedisStore;
 use Illuminate\Contracts\Cache\Lock;
@@ -10,6 +11,7 @@ use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use JayAnta\AiGuard\Support\BudgetDecision;
+use Throwable;
 
 /**
  * Per-user (or per-IP) token and spend budgets for LLM calls — OWASP LLM10
@@ -44,6 +46,13 @@ class TokenBudget
     private array $unpriced = [];
 
     private bool $warnedNoLocks = false;
+
+    /**
+     * The cache entry that limits the lock-store warning to once an hour per store.
+     */
+    private const STORE_WARNING_MARKER = 'ai-guard:budget-store-warning';
+
+    private bool $checkedLockStore = false;
 
     public function __construct(array $config)
     {
@@ -566,6 +575,8 @@ class TokenBudget
             return null;
         }
 
+        $this->warnAboutLockStore();
+
         $timeout ??= $this->admissionTimeout();
         $held = [];
 
@@ -843,6 +854,44 @@ class TokenBudget
     private static function idPrefix(string $id): string
     {
         return substr($id, 0, 4).'...';
+    }
+
+    /**
+     * Budgets on a store without atomic counters take a cache lock per counter, and a lock that
+     * times out refuses the call (fail_closed_on_lock). Said in the log the first time an instance
+     * locks a counter, at most once an hour per store: a marker in that store decides. Only a call
+     * that uses budgets pays for the check (4.0.0 made it at boot, so under PHP-FPM on every
+     * request of the app). llm_guard.budgets.warn_on_lock_store false turns it off.
+     *
+     * Never on the array store: it lives in one process, so no other request holds its locks,
+     * and it is the store test suites run on, where a warning in the middle of a request would
+     * fail an app's own test that checks nothing was logged.
+     */
+    private function warnAboutLockStore(): void
+    {
+        if ($this->checkedLockStore) {
+            return;
+        }
+
+        $this->checkedLockStore = true;
+
+        try {
+            $store = Cache::getStore();
+
+            if (! (bool) ($this->option('warn_on_lock_store') ?? true) || $store instanceof RedisStore || $store instanceof MemcachedStore || $store instanceof ArrayStore) {
+                return;
+            }
+
+            // Only the check that adds the marker logs; the others in the next hour find it there
+            if (! Cache::add(self::STORE_WARNING_MARKER, true, 3600)) {
+                return;
+            }
+
+            $name = (string) config('cache.default');
+            Log::warning("AI Guard: budgets are enabled on the '{$name}' cache store, which takes a lock per counter. Under load, calls can be refused when a lock times out. Use Redis or Memcached for busy applications (see the README, Budgets section).");
+        } catch (Throwable) {
+            // A check that cannot run must not stop the call
+        }
     }
 
     private function warnNoLocks(): void

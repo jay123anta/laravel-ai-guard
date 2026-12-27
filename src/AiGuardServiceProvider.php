@@ -2,12 +2,9 @@
 
 namespace JayAnta\AiGuard;
 
-use Illuminate\Cache\MemcachedStore;
-use Illuminate\Cache\RedisStore;
 use Illuminate\Contracts\Auth\Access\Gate;
 use Illuminate\Contracts\Foundation\CachesConfiguration;
 use Illuminate\Routing\Router;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 use JayAnta\AiGuard\Console\Commands\AiGuardAuditVerify;
@@ -251,9 +248,10 @@ class AiGuardServiceProvider extends ServiceProvider
         // Dashboard and API authorization: deny unless ai-guard.authorization (or the app) allows
         Authorization::define($this->app->make(Gate::class));
 
-        // Settings that would otherwise fail quietly are named in the log once, when the app boots
+        // Settings that would otherwise fail quietly are named in the log once, when the app boots.
+        // (A budget store that needs locks is named by TokenBudget when budgets are first used: a
+        // check here would read the cache on every request of the app.)
         $this->warnAboutMode();
-        $this->warnAboutBudgetStore();
 
         $this->app->make(Router::class)->aliasMiddleware('ai-guard', AiGuardMiddleware::class);
         $this->app->make(Router::class)->aliasMiddleware('ai-guard.preferences', AiPreferencesMiddleware::class);
@@ -325,70 +323,6 @@ class AiGuardServiceProvider extends ServiceProvider
         } catch (Throwable) {
             // A check that cannot run must not stop the app from booting
         }
-    }
-
-    /**
-     * The cache entry that limits the budget store warning to once an hour per store.
-     */
-    private const BUDGET_STORE_WARNING_MARKER = 'ai-guard:budget-store-warning';
-
-    /**
-     * Budgets on a store without atomic counters take a cache lock per counter, and a lock that
-     * times out refuses the call (fail_closed_on_lock). Checked at boot, which under PHP-FPM is
-     * every request, so it is logged at most once an hour per store: a marker in that store
-     * decides. llm_guard.budgets.warn_on_lock_store false turns it off.
-     */
-    private function warnAboutBudgetStore(): void
-    {
-        try {
-            $budgets = config('ai-guard.llm_guard.budgets');
-
-            if (! is_array($budgets) || ! ($budgets['enabled'] ?? true) || ! self::budgetsLimitSomething($budgets)) {
-                return;
-            }
-
-            if (! ($budgets['warn_on_lock_store'] ?? true)) {
-                return;
-            }
-
-            $store = Cache::getStore();
-
-            if ($store instanceof RedisStore || $store instanceof MemcachedStore) {
-                return;
-            }
-
-            // Only the boot that adds the marker logs; the others in the next hour find it there
-            if (! Cache::add(self::BUDGET_STORE_WARNING_MARKER, true, 3600)) {
-                return;
-            }
-
-            $name = (string) config('cache.default');
-            Log::warning("AI Guard: budgets are enabled on the '{$name}' cache store, which takes a lock per counter. Under load, calls can be refused when a lock times out. Use Redis or Memcached for busy applications (see the README, Budgets section).");
-        } catch (Throwable) {
-            // A check that cannot run must not stop the app from booting
-        }
-    }
-
-    /**
-     * Whether any tier sets a window or a cost cap, or the global cost cap is set.
-     *
-     * @param  array<array-key, mixed>  $budgets
-     */
-    private static function budgetsLimitSomething(array $budgets): bool
-    {
-        if (($budgets['global_cost_per_day'] ?? null) !== null) {
-            return true;
-        }
-
-        foreach ((array) ($budgets['tiers'] ?? []) as $tier) {
-            foreach (['requests_per_minute', 'tokens_per_minute', 'tokens_per_day', 'cost_per_day'] as $limit) {
-                if (is_array($tier) && ($tier[$limit] ?? null) !== null) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
     }
 
     public function provides(): array

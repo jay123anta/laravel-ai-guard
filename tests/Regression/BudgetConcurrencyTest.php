@@ -83,6 +83,60 @@ class BudgetConcurrencyTest extends TestCase
     }
 
     /**
+     * The same on a Redis server: there each counter is raised with one atomic increment and
+     * checked against the total it returns, with no counter lock
+     */
+    #[Group('redis')]
+    public function test_parallel_processes_on_redis_admit_exactly_the_limit(): void
+    {
+        $this->requireProcOpen();
+        $this->useSharedRedisStore();
+
+        $jobs = array_fill(0, 8, ['mode' => 'consume', 'subject' => 'user:1', 'input_tokens' => 10, 'calls' => 10]);
+        $reports = $this->runBudgetWorkers($jobs, self::RPM_ONLY);
+
+        $allowed = array_sum(array_column($reports, 'allowed'));
+        $this->assertSame(20, $allowed, 'admitted across all workers: '.json_encode($reports));
+
+        // Every admitted call counted once, and no refused call left a count behind
+        $budget = $this->budget(self::RPM_ONLY);
+        $this->assertInstanceOf(RedisStore::class, Cache::getStore());
+        $this->assertSame(20, $budget->usage('user:1')['requests_per_minute']['used']);
+        $this->assertSame(200, $budget->usage('user:1')['tokens_per_minute']['used']);
+        $this->assertStringNotContainsString('budget lock', $this->workerLog());
+        $this->assertStringNotContainsString('takes a lock per counter', $this->workerLog());
+    }
+
+    /**
+     * On Redis a call takes no counter lock, so a lock another process holds on its counter
+     * neither delays nor refuses it. On a lock-based store the same lock refuses it (next test).
+     */
+    #[Group('redis')]
+    public function test_on_redis_a_held_counter_lock_neither_delays_nor_refuses_the_call(): void
+    {
+        $this->requireProcOpen();
+        $this->useSharedRedisStore();
+        $budget = $this->budget([...self::RPM_ONLY, 'lock_timeout_seconds' => 2]);
+
+        $release = $this->holdLockInAnotherProcess($this->rpmLock('user:1'));
+
+        try {
+            // Positive control: the lock is held, on the server this test reads
+            $this->assertFalse(Cache::lock($this->rpmLock('user:1'), 10)->get());
+
+            $started = microtime(true);
+            $decision = $budget->consume('user:1', 10);
+            $waited = microtime(true) - $started;
+        } finally {
+            $release();
+        }
+
+        $this->assertTrue($decision->allowed);
+        $this->assertLessThan(1.0, $waited, 'it did not wait for the lock (lock_timeout_seconds is 2)');
+        $this->assertSame(1, $budget->usage('user:1')['requests_per_minute']['used']);
+    }
+
+    /**
      * Regression for AG-04 (a lock held by another process: the call is refused, logged, and changes no counter)
      */
     #[Group('concurrency')]

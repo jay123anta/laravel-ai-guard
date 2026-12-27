@@ -3,12 +3,16 @@
 namespace JayAnta\AiGuard\Tests\Support;
 
 use Composer\Autoload\ClassLoader;
+use Illuminate\Cache\FileStore;
+use Illuminate\Cache\RedisStore;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use JayAnta\AiGuard\Services\TokenBudget;
 use Symfony\Component\Process\Process;
 
 /**
- * Runs TokenBudget in separate PHP processes that share one file cache store with the test, so
+ * Runs TokenBudget in separate PHP processes that share one cache store with the test (a file
+ * store, or a Redis server when AI_GUARD_TEST_REDIS_HOST names one), so
  * a test can measure what parallel requests do to the counters: one process cannot race itself.
  * The workers load the same package source the test loaded, and run on the same frozen clock,
  * so all of their calls land in the same minute and day windows.
@@ -16,6 +20,14 @@ use Symfony\Component\Process\Process;
 trait SpawnsBudgetWorkers
 {
     private ?string $sharedCacheDir = null;
+
+    /**
+     * The store the workers share: its name under cache.stores, its config, the database.redis
+     * config a Redis store connects with, and the class the workers must find.
+     *
+     * @var array{name: string, config: array<string, mixed>, redis: array<string, mixed>|null, class: class-string}|null
+     */
+    private ?array $sharedStore = null;
 
     protected function tearDown(): void
     {
@@ -45,9 +57,65 @@ trait SpawnsBudgetWorkers
         config()->set('cache.default', 'file');
         config()->set('cache.stores.file', $this->fileStoreConfig());
         $this->app['cache']->forgetDriver('file');
+        $this->sharedStore = ['name' => 'file', 'config' => $this->fileStoreConfig(), 'redis' => null, 'class' => FileStore::class];
 
         $this->freezeTime();
         $this->refreshAiGuard();
+    }
+
+    /**
+     * Point this test's cache at the Redis server named by AI_GUARD_TEST_REDIS_HOST (and
+     * AI_GUARD_TEST_REDIS_PORT), emptied first, which the workers will share; freeze the clock.
+     * Skips the test when no server is named or the phpredis extension is missing.
+     */
+    protected function useSharedRedisStore(): void
+    {
+        $host = getenv('AI_GUARD_TEST_REDIS_HOST');
+
+        if ($host === false || $host === '') {
+            $this->markTestSkipped('Set AI_GUARD_TEST_REDIS_HOST (and AI_GUARD_TEST_REDIS_PORT) to run this test against a Redis server.');
+        }
+
+        if (! extension_loaded('redis')) {
+            $this->markTestSkipped('This test needs the phpredis extension.');
+        }
+
+        // For the job files and the workers' log; a test whose setUp() made one keeps it
+        if ($this->sharedCacheDir === null) {
+            $this->sharedCacheDir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'ai-guard-budget-'.bin2hex(random_bytes(6));
+            File::ensureDirectoryExists($this->sharedCacheDir);
+        }
+
+        // A database of the server's own, emptied below, for the counters and their locks. The
+        // prefix is fixed so the workers, booted from the same config, read the same keys
+        $connection = ['host' => $host, 'port' => (int) (getenv('AI_GUARD_TEST_REDIS_PORT') ?: 6379), 'database' => 15];
+        $redis = ['client' => 'phpredis', 'default' => $connection, 'cache' => $connection];
+        $store = ['driver' => 'redis', 'connection' => 'cache', 'lock_connection' => 'default', 'prefix' => 'ai_guard_test:'];
+
+        config()->set('database.redis', $redis);
+        $this->app->forgetInstance('redis');
+        $this->app->forgetInstance('redis.connection');
+        config()->set('cache.stores.redis', $store);
+        config()->set('cache.default', 'redis');
+        $this->app['cache']->forgetDriver('redis');
+        Cache::flush();
+
+        $this->sharedStore = ['name' => 'redis', 'config' => $store, 'redis' => $redis, 'class' => RedisStore::class];
+
+        $this->freezeTime();
+        $this->refreshAiGuard();
+    }
+
+    /**
+     * What a worker needs to boot on the shared store: its name, config, Redis connections, class.
+     *
+     * @return array{store_name: string, store: array<string, mixed>, redis: array<string, mixed>|null, store_class: class-string}
+     */
+    private function sharedStoreJob(): array
+    {
+        $store = $this->sharedStore ?? ['name' => 'file', 'config' => $this->fileStoreConfig(), 'redis' => null, 'class' => FileStore::class];
+
+        return ['store_name' => $store['name'], 'store' => $store['config'], 'redis' => $store['redis'], 'store_class' => $store['class']];
     }
 
     /**
@@ -160,7 +228,7 @@ trait SpawnsBudgetWorkers
             // The source this test process loaded: in a comparison run against an older commit, that one
             'src' => dirname((string) (new \ReflectionClass(TokenBudget::class))->getFileName(), 2),
             'now' => now()->getTimestamp(),
-            'store' => $this->fileStoreConfig(),
+            ...$this->sharedStoreJob(),
             'log' => $dir.DIRECTORY_SEPARATOR.'workers.log',
             // Each worker boots Testbench, which writes service and package manifests under its
             // bootstrap path: a directory of its own, not the shared vendor/ copy that parallel
@@ -197,7 +265,7 @@ trait SpawnsBudgetWorkers
     {
         return <<<'PHP'
 <?php
-// One budget worker: boots the package in its own process, on the shared file cache store.
+// One budget worker: boots the package in its own process, on the shared cache store.
 $job = json_decode(file_get_contents($argv[1]), true, 512, JSON_THROW_ON_ERROR);
 
 $loader = require $job['autoload'];
@@ -211,8 +279,12 @@ $app = Orchestra\Testbench\Foundation\Application::create(
     options: ['extra' => ['dont-discover' => ['*']]],
 );
 $app['config']->set('app.key', 'base64:'.base64_encode(str_repeat('k', 32)));
-$app['config']->set('cache.default', 'file');
-$app['config']->set('cache.stores.file', $job['store']);
+$app['config']->set('cache.default', $job['store_name']);
+$app['config']->set('cache.stores.'.$job['store_name'], $job['store']);
+if ($job['redis'] !== null) {
+    $app['config']->set('database.redis', $job['redis']);
+    $app->forgetInstance('redis');
+}
 $app['config']->set('logging.default', 'worker');
 $app['config']->set('logging.channels.worker', ['driver' => 'single', 'path' => $job['log'], 'level' => 'debug']);
 $app->forgetInstance('cache');
@@ -223,8 +295,8 @@ $app->register(JayAnta\AiGuard\AiGuardServiceProvider::class);
 $app['config']->set('ai-guard.llm_guard.budgets', array_replace($app['config']->get('ai-guard.llm_guard.budgets'), $job['budgets']));
 
 $cache = Illuminate\Support\Facades\Cache::getStore();
-if (! $cache instanceof Illuminate\Cache\FileStore) {
-    fwrite(STDERR, 'not a file store: '.get_class($cache).PHP_EOL);
+if (! $cache instanceof $job['store_class']) {
+    fwrite(STDERR, 'not a '.$job['store_class'].': '.get_class($cache).PHP_EOL);
     exit(1);
 }
 

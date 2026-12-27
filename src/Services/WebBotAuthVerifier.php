@@ -135,12 +135,13 @@ class WebBotAuthVerifier
             return $this->result(self::UNSUPPORTED, detail: 'missing or malformed Signature-Agent');
         }
 
-        $directoryUrl = $this->directoryUrl($agent);
-        if ($directoryUrl === null) {
+        $directory = $this->directory($agent);
+        if ($directory === null) {
             return $this->result(self::UNTRUSTED_AGENT, $agent, $params['keyid'], 'agent is not trusted');
         }
 
-        $key = $this->findKey($directoryUrl, $params['keyid']);
+        [$directoryUrl, $addresses] = $directory;
+        $key = $this->findKey($directoryUrl, $params['keyid'], $addresses);
         if ($key === false) {
             return $this->result(self::UNAVAILABLE, $agent, $params['keyid'], 'key directory unreachable');
         }
@@ -230,14 +231,17 @@ class WebBotAuthVerifier
     }
 
     /**
-     * The key directory URL for an agent, or null when the agent is not allowed.
+     * The key directory URL for an agent, with the addresses its fetch must use (null: resolve as
+     * usual), or null when the agent is not allowed.
+     *
+     * @return array{0: string, 1: list<string>|null}|null
      */
-    private function directoryUrl(string $agent): ?string
+    private function directory(string $agent): ?array
     {
         // Admin-pinned directories are trusted as configured
         foreach ((array) ($this->option('directory_overrides') ?? []) as $pinnedAgent => $url) {
             if (rtrim((string) $pinnedAgent, '/') === $agent && is_string($url)) {
-                return $url;
+                return [$url, null];
             }
         }
 
@@ -252,42 +256,68 @@ class WebBotAuthVerifier
             return null;
         }
 
-        // The Signature-Agent header is attacker-controlled: never fetch internal hosts (SSRF)
-        if (! $isTrusted && ! $this->isPublicHost($agent)) {
-            return null;
+        if ($isTrusted) {
+            return [$agent.self::DIRECTORY_PATH, null];
         }
 
-        return $agent.self::DIRECTORY_PATH;
+        // The Signature-Agent header is attacker-controlled: never fetch internal hosts (SSRF). The
+        // fetch is pinned to the addresses checked here, so a host that answers a public address
+        // now and an internal one to the HTTP client (DNS rebinding) cannot redirect it
+        $addresses = $this->publicAddresses($agent);
+
+        return $addresses === null ? null : [$agent.self::DIRECTORY_PATH, $addresses];
     }
 
-    private function isPublicHost(string $url): bool
+    /**
+     * Every address the URL's host resolves to, or null when it has none or any of them is not
+     * public.
+     *
+     * @return list<string>|null
+     */
+    private function publicAddresses(string $url): ?array
     {
         $host = parse_url($url, PHP_URL_HOST);
         if (! is_string($host) || $host === '' || filter_var(trim($host, '[]'), FILTER_VALIDATE_IP)) {
-            return false;
+            return null;
         }
 
         // No answer within dns_timeout_seconds counts as no address: the directory is not fetched
-        $ips = $this->lookups->forward($host);
+        $ips = array_values($this->lookups->forward($host));
         if ($ips === []) {
-            return false;
+            return null;
         }
 
         foreach ($ips as $ip) {
             if (! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
-                return false;
+                return null;
             }
         }
 
-        return true;
+        return $ips;
+    }
+
+    /**
+     * A CURLOPT_RESOLVE entry that sends the URL's host and port to these addresses only.
+     *
+     * @param  list<string>  $addresses
+     */
+    private static function resolveEntry(string $url, array $addresses): string
+    {
+        $host = (string) parse_url($url, PHP_URL_HOST);
+        $port = parse_url($url, PHP_URL_PORT) ?? 443;
+        $addresses = array_map(fn (string $ip) => str_contains($ip, ':') ? "[{$ip}]" : $ip, $addresses);
+
+        return "{$host}:{$port}:".implode(',', $addresses);
     }
 
     /**
      * Raw 32-byte public key for the keyid; null if absent; false if the directory is unreachable.
+     *
+     * @param  list<string>|null  $addresses  the only addresses the fetch may connect to (null: resolve as usual)
      */
-    private function findKey(string $directoryUrl, string $keyid): string|false|null
+    private function findKey(string $directoryUrl, string $keyid, ?array $addresses = null): string|false|null
     {
-        $keys = $this->fetchKeys($directoryUrl);
+        $keys = $this->fetchKeys($directoryUrl, $addresses);
         if ($keys === null) {
             return false;
         }
@@ -308,9 +338,10 @@ class WebBotAuthVerifier
     }
 
     /**
+     * @param  list<string>|null  $addresses  the only addresses the fetch may connect to (null: resolve as usual)
      * @return array<int, mixed>|null
      */
-    private function fetchKeys(string $url): ?array
+    private function fetchKeys(string $url, ?array $addresses = null): ?array
     {
         $cacheKey = 'ai-guard:wba-directory:'.sha1($url);
         $minutes = (int) ($this->config['bot_verification']['cache_minutes'] ?? 1440);
@@ -322,10 +353,17 @@ class WebBotAuthVerifier
             }
         }
 
+        $options = ['allow_redirects' => false];
+
+        // The curl extension honours the pin; without it the HTTP client resolves the host again
+        if ($addresses !== null && \defined('CURLOPT_RESOLVE')) {
+            $options['curl'] = [\CURLOPT_RESOLVE => [self::resolveEntry($url, $addresses)]];
+        }
+
         $keys = null;
         try {
             $response = Http::timeout((int) ($this->option('timeout') ?? 3))
-                ->withOptions(['allow_redirects' => false])
+                ->withOptions($options)
                 ->accept('application/http-message-signatures-directory+json, application/json')
                 ->get($url);
 

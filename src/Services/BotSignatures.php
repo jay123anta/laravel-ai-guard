@@ -406,6 +406,7 @@ class BotSignatures
                     'TwinAgent', 'Devin', 'Siri', 'Copilot', 'Thinkbot',
                     'bedrockbot',                  // Amazon Bedrock apps
                     'QualifiedBot', 'KlaviyoAIBot',
+                    'norma/',                      // Norma agent framework's WebFetch tool (used by ARTEX)
                 ],
             ],
 
@@ -488,6 +489,7 @@ class BotSignatures
                     'Hardenize', 'NetSystemsResearch', 'InternetMeasurement',
                     'DomainCrawler', 'DomainStatsBot', 'BackDoorBot', 'Black Hole',
                     'Zeus', 'Siphon', 'Vacuum',
+                    'ARTEX-Assessment',            // ARTEX autonomous pentest agent (opt-in assessment label)
                 ],
             ],
 

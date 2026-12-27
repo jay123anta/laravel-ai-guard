@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Log;
 use JayAnta\AiGuard\Services\TokenBudget;
 use JayAnta\AiGuard\Tests\Support\SpawnsBudgetWorkers;
 use JayAnta\AiGuard\Tests\TestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Settling or releasing a reservation waited for its locks only lock_timeout_seconds (2), as
@@ -101,6 +102,34 @@ class BudgetSettlementLockTest extends TestCase
         }
 
         $this->assertGreaterThan(0.8, $waited, 'it waited well past lock_timeout_seconds (0.3 s) for the lock');
+        $this->assertLessThan(5.0, $waited, 'it got the lock before settle_lock_timeout_seconds');
+        $this->assertSame(self::ACTUAL, $this->spent());
+        $this->assertNoFallbackWarning();
+    }
+
+    /**
+     * On a Redis server too: no store changes a reservation atomically, so a settle waits for a
+     * lock another process holds on it (the spend counters themselves take no lock there)
+     */
+    #[Group('redis')]
+    public function test_on_redis_a_settle_waits_for_the_reservation_lock_another_process_holds(): void
+    {
+        $this->useSharedRedisStore();
+        $budget = $this->budget(5.0);
+        $id = $this->reserve($budget);
+
+        $release = $this->holdLockInAnotherProcess($this->entryLock($id), 1.5);
+        Log::spy();
+
+        try {
+            $started = microtime(true);
+            $budget->record(self::USER, 1000, 200, null, 'default', 1000, $id);
+            $waited = microtime(true) - $started;
+        } finally {
+            $release();
+        }
+
+        $this->assertGreaterThan(0.8, $waited, 'it waited for the lock');
         $this->assertLessThan(5.0, $waited, 'it got the lock before settle_lock_timeout_seconds');
         $this->assertSame(self::ACTUAL, $this->spent());
         $this->assertNoFallbackWarning();

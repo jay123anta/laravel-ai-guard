@@ -229,6 +229,26 @@ class DnsTimeoutTest extends TestCase
         $this->assertSame(['a crawl-66-249-66-1.googlebot.com'], $lookups['a'], 'each request made its own forward lookup');
     }
 
+    /**
+     * The same on a Redis server: the lookup's lock and its answer are shared through Redis
+     */
+    #[Group('redis')]
+    public function test_five_concurrent_requests_for_one_address_make_one_lookup_on_redis(): void
+    {
+        $this->requireProcOpen();
+        $this->useSharedRedisStore();
+
+        $reports = $this->runVerifyWorkers(array_fill(0, 5, '66.249.66.1'));
+
+        foreach ($reports as $i => $report) {
+            $this->assertSame(BotVerifier::VERIFIED, $report['status'], "worker {$i}: ".json_encode($report));
+        }
+
+        $lookups = $this->lookupLog();
+        $this->assertSame(['ptr 66.249.66.1'], $lookups['ptr'], 'each request made its own PTR lookup');
+        $this->assertSame(['a crawl-66-249-66-1.googlebot.com'], $lookups['a'], 'each request made its own forward lookup');
+    }
+
     #[Group('concurrency')]
     public function test_five_concurrent_requests_for_five_addresses_make_five_lookups(): void
     {
@@ -267,7 +287,7 @@ class DnsTimeoutTest extends TestCase
 
     /**
      * One worker per address, each verifying a request that claims Googlebot from it, all released
-     * at the same instant, on the shared file store. Every lookup takes 0.8 s and is written to
+     * at the same instant, on the shared cache store. Every lookup takes 0.8 s and is written to
      * lookups.log; the timeout is 3 s.
      *
      * @param  array<int, string>  $ips
@@ -304,7 +324,7 @@ class DnsTimeoutTest extends TestCase
                 'autoload' => dirname((string) (new \ReflectionClass(ClassLoader::class))->getFileName(), 2).'/autoload.php',
                 'src' => dirname((string) (new \ReflectionClass(BotVerifier::class))->getFileName(), 2),
                 'now' => now()->getTimestamp(),
-                'store' => $this->fileStoreConfig(),
+                ...$this->sharedStoreJob(),
                 'log' => $dir.DIRECTORY_SEPARATOR.'workers.log',
                 'bootstrap' => $dir.DIRECTORY_SEPARATOR.'bootstrap-verify-'.$i,
             ], JSON_THROW_ON_ERROR));
@@ -333,7 +353,7 @@ class DnsTimeoutTest extends TestCase
 
     private const VERIFY_WORKER = <<<'PHP'
 <?php
-// One verification worker: boots the package on the shared file store, with a resolver whose
+// One verification worker: boots the package on the shared cache store, with a resolver whose
 // lookups are slow and are written to a shared file, and verifies one request claiming Googlebot.
 $job = json_decode(file_get_contents($argv[1]), true, 512, JSON_THROW_ON_ERROR);
 
@@ -373,8 +393,12 @@ $app = Orchestra\Testbench\Foundation\Application::create(
     options: ['extra' => ['dont-discover' => ['*']]],
 );
 $app['config']->set('app.key', 'base64:'.base64_encode(str_repeat('k', 32)));
-$app['config']->set('cache.default', 'file');
-$app['config']->set('cache.stores.file', $job['store']);
+$app['config']->set('cache.default', $job['store_name']);
+$app['config']->set('cache.stores.'.$job['store_name'], $job['store']);
+if ($job['redis'] !== null) {
+    $app['config']->set('database.redis', $job['redis']);
+    $app->forgetInstance('redis');
+}
 $app['config']->set('logging.default', 'worker');
 $app['config']->set('logging.channels.worker', ['driver' => 'single', 'path' => $job['log'], 'level' => 'debug']);
 $app->forgetInstance('cache');
@@ -387,8 +411,8 @@ $app['config']->set('ai-guard.bot_verification.methods', ['reverse_dns']);
 $app['config']->set('ai-guard.bot_verification.dns_timeout_seconds', $job['timeout']);
 $app->instance(JayAnta\AiGuard\Support\DnsResolver::class, new SlowCountingResolver($job));
 
-if (! Illuminate\Support\Facades\Cache::getStore() instanceof Illuminate\Cache\FileStore) {
-    fwrite(STDERR, 'not a file store: '.get_class(Illuminate\Support\Facades\Cache::getStore()).PHP_EOL);
+if (! Illuminate\Support\Facades\Cache::getStore() instanceof $job['store_class']) {
+    fwrite(STDERR, 'not a '.$job['store_class'].': '.get_class(Illuminate\Support\Facades\Cache::getStore()).PHP_EOL);
     exit(1);
 }
 

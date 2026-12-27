@@ -39,6 +39,7 @@ Every key in `config/ai-guard.php`, with its default. The comments in that file 
 | `bot_signatures.feed.path` | `null` | Where the tokens are saved (`null`: `storage/app/ai-guard/bot-signatures.json`) |
 | `honeypot.enabled` | `true` | Score 100 for a request to a trap path |
 | `honeypot.trap_paths` | `null` | Your own list, replacing the defaults (`null`: the built-in list) |
+| `honeypot.block_minutes` | `null` | Trap memory: after a trap hit, requests from the same address count as trap hits for this many minutes, from 1 to 525600 (`null`: off). See [detection.md](detection.md#trap-memory) |
 | `robots_txt.enabled` | `false` | Raise a bot's score when it requests a path robots.txt disallows |
 | `robots_txt.confidence_boost` | `30` | Points added for that |
 | `robots_txt.cache_minutes` | `60` | How long the parsed file is cached |
@@ -179,7 +180,7 @@ Details: [dashboard-and-api.md](dashboard-and-api.md).
 | `llm_guard.budgets.lock_timeout_seconds` | `2` | How long a call waits for a counter lock |
 | `llm_guard.budgets.fail_closed_on_lock` | `true` | Refuse a call whose lock times out |
 | `llm_guard.budgets.settle_lock_timeout_seconds` | `10` | How long recording and settling wait for a lock |
-| `llm_guard.budgets.warn_on_lock_store` | `true` | Log a warning at boot, at most hourly, when budgets use a store that needs locks (file, database, array) |
+| `llm_guard.budgets.warn_on_lock_store` | `true` | Log a warning the first time a call locks a budget counter, at most hourly, when budgets use a store that needs locks (file, database; never the array store, whose locks live in one process) |
 | `llm_guard.budgets.key_by` | `'user'` | `user` (IP for guests) or `ip` |
 
 ### Moderation, topics and conversations

@@ -1,5 +1,13 @@
 # Upgrading
 
+## From 4.0 to 4.1
+
+4.1 is a minor release: nothing needs to change. Run `composer update jayanta/laravel-ai-guard` (a `^4.0` constraint already allows 4.1). The full list of changes is in [CHANGELOG.md](CHANGELOG.md).
+
+- **New, off by default:** `honeypot.block_minutes`, trap memory (see [docs/detection.md](docs/detection.md#trap-memory)). A published config without the key keeps it off.
+- **Changed:** the warning about budgets on a lock-based store (step 6 below) is logged the first time a call locks a budget counter instead of at boot, and never on the array store. On the file or database store, a test that spies on the log around a budgeted call can now see it; `'warn_on_lock_store' => false` turns it off.
+- **Changed, only with `web_bot_auth.allow_any_agent` on:** an untrusted agent's key directory is fetched from the addresses its host was checked against. The pin needs PHP's curl extension, which Laravel's HTTP client uses when it is installed.
+
 ## From 3.x to 4.0
 
 4.0 is a security release. Step 2 applies to everyone who uses the dashboard or the API; the other steps apply only if you use the feature they name. The full list of changes is in [CHANGELOG.md](CHANGELOG.md).
@@ -104,9 +112,9 @@ No migration is needed: the database schema is unchanged. A config file publishe
 - **Affects:** budgets on any store other than Redis or Memcached. On Laravel 11 and later the default cache store is the database store.
 - **Do:** for busy apps, use Redis or Memcached (`CACHE_STORE` on Laravel 11 and later, `CACHE_DRIVER` on Laravel 10). To let calls through instead of refusing them when a lock times out, set `'fail_closed_on_lock' => false`.
 
-**A boot warning names the lock-based store.**
+**A warning names the lock-based store.**
 
-- **Changed:** with budgets enabled, at least one limit set (the default tier has rate limits) and a store other than Redis or Memcached, a warning is logged at boot, at most once an hour: "AI Guard: budgets are enabled on the '…' cache store, which takes a lock per counter".
+- **Changed:** with budgets enabled, at least one limit set (the default tier has rate limits) and a store other than Redis or Memcached, a warning is logged at most once an hour: "AI Guard: budgets are enabled on the '…' cache store, which takes a lock per counter". From 4.1.0 it is logged the first time a call locks a budget counter, and never on the array store; in 4.0.0 it was checked at boot, so the cache was read on every request.
 - **Affects:** the same apps as above.
 - **Do:** switch the cache store, or set `'warn_on_lock_store' => false` under `llm_guard.budgets`.
 
@@ -311,7 +319,7 @@ You do not have to add these: a key your config does not have takes its default.
 | `llm_guard.budgets.lock_timeout_seconds` | `2` | How long a call waits for a counter lock |
 | `llm_guard.budgets.fail_closed_on_lock` | `true` | Refuse a call whose lock times out (`false`: let it through, counted without the lock) |
 | `llm_guard.budgets.settle_lock_timeout_seconds` | `10` | How long recording, settling or releasing waits for a lock |
-| `llm_guard.budgets.warn_on_lock_store` | `true` | The boot warning in step 6 |
+| `llm_guard.budgets.warn_on_lock_store` | `true` | The lock-store warning in step 6 |
 | `llm_guard.sql.statement_timeout_ms` | `5000` | Longest a `runReadOnlySql()` query may run, in milliseconds (`null`: no limit); step 11 |
 | `llm_guard.tools.egress_tlds` | `[]` | Top-level domains added to the built-in list, for bare hosts in egress tool arguments; step 13 |
 | `llm_guard.tools.taint_ttl_seconds` | `86400` | How long taint and the `max_calls` count are kept, in seconds; step 10 |

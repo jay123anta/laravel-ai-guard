@@ -11,6 +11,7 @@ use JayAnta\AiGuard\Facades\AiGuard;
 use JayAnta\AiGuard\Services\TokenBudget;
 use JayAnta\AiGuard\Tests\Support\SpawnsBudgetWorkers;
 use JayAnta\AiGuard\Tests\TestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Settling a cost reservation by its id. Before, record() settled the newest open reservation
@@ -166,6 +167,30 @@ class BudgetSettlementByIdTest extends TestCase
         $report = $this->runBudgetWorker(['mode' => 'settle', 'subject' => 'ip:203.0.113.9', 'input_tokens' => 1000, 'output_tokens' => 200, 'reservation' => $id], $budgets);
 
         $this->assertEqualsWithDelta(0.006, $report['cost'], 0.0000001);
+        $this->assertSpent(self::A_ACTUAL);
+    }
+
+    /**
+     * The same hand-off on a Redis server, where a reservation is still read and written back
+     * under its own lock
+     */
+    #[Group('redis')]
+    public function test_another_process_settles_a_reservation_by_id_on_redis(): void
+    {
+        $this->requireProcOpen();
+        $this->useSharedRedisStore();
+        $budgets = config('ai-guard.llm_guard.budgets');
+
+        $id = $this->reserveA();
+        $this->assertSpent(self::A_RESERVED);
+
+        $report = $this->runBudgetWorker(['mode' => 'settle', 'subject' => 'ip:203.0.113.9', 'input_tokens' => 1000, 'output_tokens' => 200, 'reservation' => $id], $budgets);
+
+        $this->assertEqualsWithDelta(0.006, $report['cost'], 0.0000001);
+        $this->assertSpent(self::A_ACTUAL);
+
+        // Settled once: the same id from this process changes nothing more
+        app(TokenBudget::class)->record(self::USER, 1000, 200, null, 'default', 1000, $id);
         $this->assertSpent(self::A_ACTUAL);
     }
 

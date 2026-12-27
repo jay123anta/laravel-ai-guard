@@ -283,6 +283,14 @@ return [
         // Trap paths — any request to these paths = instant 100 confidence
         // Override with your own paths, or leave null to use defaults
         'trap_paths' => null,
+
+        // Trap memory. After a request to a trap path, every request from the same address counts
+        // as a trap hit for this many minutes: blocked in block mode, logged in log_only. The time
+        // runs from the latest trap hit. null = off (the default). A whole number from 1 to 525600.
+        // On, it reads the cache on every request: use Redis or Memcached on busy apps. Clients that
+        // share an address (an office, a mobile network) share the memory, and behind a proxy the
+        // address is right only with TrustProxies set up. Choose trap paths no real client requests.
+        'block_minutes' => null,
     ],
 
     // Response scanning — detect PII leaking in outgoing responses
@@ -598,8 +606,9 @@ return [
             // longer wait is the change made without the lock, with a warning.
             'settle_lock_timeout_seconds' => 10,
 
-            // With budgets on a store that takes these locks, a warning is logged when the app
-            // boots, at most once an hour per store: use Redis or Memcached for busy
+            // With budgets on a store that takes these locks (file, database; not the array store,
+            // which lives in one process), a warning is logged the first time a call locks a
+            // counter, at most once an hour per store: use Redis or Memcached for busy
             // applications. false turns the warning off.
             'warn_on_lock_store' => true,
 

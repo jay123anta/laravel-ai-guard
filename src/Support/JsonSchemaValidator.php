@@ -254,6 +254,13 @@ class JsonSchemaValidator
      */
     private static function validateNumber(int|float $value, array $schema, string $path): array
     {
+        // JSON has no infinite or NaN number: json_decode() reads an overflowing literal such as
+        // 1e999 as INF. Neither can be checked against a rule: NAN fails every comparison, so it
+        // passed every bound, and fmod(INF, x) is NAN
+        if (is_float($value) && ! is_finite($value)) {
+            return ["{$path} must be a finite number"];
+        }
+
         $errors = [];
 
         if (isset($schema['minimum']) && $value < $schema['minimum']) {
@@ -269,11 +276,24 @@ class JsonSchemaValidator
             $errors[] = "{$path} must be less than {$schema['exclusiveMaximum']}";
         }
         if (isset($schema['multipleOf']) && is_numeric($schema['multipleOf']) && (float) $schema['multipleOf'] > 0
-            && abs(fmod((float) $value, (float) $schema['multipleOf'])) > 1e-9) {
+            && self::offStep((float) $value, (float) $schema['multipleOf'])) {
             $errors[] = "{$path} must be a multiple of {$schema['multipleOf']}";
         }
 
         return $errors;
+    }
+
+    /**
+     * Whether $value is off every multiple of $step, measured to the nearest multiple, above or
+     * below: a step such as 0.01 has no exact binary value, so fmod(12.5, 0.01) is 0.00999…, a
+     * hair under the step. The slack is 1e-9, or the rounding a value this large already carries
+     * (at most 1.5e-16 of it in a fuzz of 1.6 million decimal multiples).
+     */
+    private static function offStep(float $value, float $step): bool
+    {
+        $remainder = abs(fmod($value, $step));
+
+        return min($remainder, $step - $remainder) > max(1e-9, abs($value) * 1e-15);
     }
 
     /**

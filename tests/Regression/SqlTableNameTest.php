@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Schema;
 use JayAnta\AiGuard\Exceptions\UnsafeSqlException;
 use JayAnta\AiGuard\Facades\AiGuard;
 use JayAnta\AiGuard\Tests\TestCase;
+use PDO;
 
 /**
  * SqlGuard found tables with a regular expression that took an identifier to be ASCII letters,
@@ -206,7 +207,14 @@ class SqlTableNameTest extends TestCase
         // The database reads these the way the test assumes: unguarded, they return the rows
         $this->assertSame('123456', DB::selectOne('SELECT code FROM 2fa_codes')->code);
         $this->assertSame('hash', DB::selectOne('SELECT s.password FROM users USE INDEX (PRIMARY), secrets s')->password);
-        $this->assertSame('hash', DB::selectOne('TABLE secrets')->password);
+
+        // TABLE t is MySQL's (8.0.19 and later); MariaDB has no such statement. The guard refuses
+        // it on both, below
+        $maria = str_contains((string) DB::connection()->getPdo()->getAttribute(PDO::ATTR_SERVER_VERSION), 'MariaDB')
+            || DB::connection()->getDriverName() === 'mariadb';
+        if (! $maria) {
+            $this->assertSame('hash', DB::selectOne('TABLE secrets')->password);
+        }
 
         foreach (['SELECT code FROM 2fa_codes', 'SELECT * FROM users USE INDEX (PRIMARY), secrets', 'SELECT name FROM users UNION TABLE secrets'] as $sql) {
             $this->assertRefusedBeforeItRuns($sql);

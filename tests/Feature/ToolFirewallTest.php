@@ -205,11 +205,12 @@ class ToolFirewallTest extends TestCase
         $this->tools(['policies' => ['transfer' => ['effect' => 'write', 'requires_approval' => true]]]);
         $user = $this->user(8);
 
-        // json_decode('{"amount":1e999}') yields INF, which used to hash exactly like 0
-        foreach ([INF, -INF, NAN] as $amount) {
+        // json_decode('{"amount":1e999}') yields INF, which used to hash exactly like 0. Labelled
+        // by name: PHP 8.5 warns when NAN is turned into a string
+        foreach (['INF' => INF, '-INF' => -INF, 'NAN' => NAN] as $label => $amount) {
             $token = AiGuard::approveToolCall('transfer', ['amount' => 0], $user);
 
-            $this->assertTrue(AiGuard::authorizeTool('transfer', ['amount' => $amount], $user, 'request', $token)->requiresApproval(), (string) $amount);
+            $this->assertTrue(AiGuard::authorizeTool('transfer', ['amount' => $amount], $user, 'request', $token)->requiresApproval(), $label);
         }
     }
 
@@ -399,6 +400,33 @@ class ToolFirewallTest extends TestCase
         }
 
         $this->assertSame('ok', $this->call('POST', '/mcp', [], [], [], ['CONTENT_TYPE' => 'text/plain'], 'not json at all')->json('status'));
+    }
+
+    public function test_mcp_middleware_answers_an_id_it_cannot_write_back_with_null(): void
+    {
+        $this->tools(['policies' => ['delete_repo' => ['deny' => true]]]);
+        $this->mcpRoute();
+
+        // Raw JSON, since json_encode() cannot write 1e999
+        $send = fn (string $id) => $this->call('POST', '/mcp', [], [], [], ['CONTENT_TYPE' => 'application/json'],
+            '{"jsonrpc":"2.0","id":'.$id.',"method":"tools/call","params":{"name":"delete_repo","arguments":{}}}');
+
+        // Positive control: an id JSON-RPC allows (a string, a number or null) is answered as sent
+        foreach (['7' => 7, '"req-7"' => 'req-7', '2.5' => 2.5, 'null' => null] as $id => $expected) {
+            $response = $send((string) $id);
+            $this->assertSame(200, $response->getStatusCode(), "id {$id}");
+            $this->assertSame($expected, $response->json('id'), "id {$id}");
+            $this->assertSame(McpGuardMiddleware::BLOCKED_CODE, $response->json('error.code'), "id {$id}");
+        }
+
+        // 1e999 decodes to INF, which json_encode() cannot write, so the refusal became a 500. The
+        // others are ids JSON-RPC does not allow, answered with null as the spec answers them
+        foreach (['1e999', '-1e999', '[1]', '{"a":1}', 'true'] as $id) {
+            $response = $send($id);
+            $this->assertSame(200, $response->getStatusCode(), "id {$id}: ".$response->getContent());
+            $this->assertNull($response->json('id'), "id {$id}");
+            $this->assertSame(McpGuardMiddleware::BLOCKED_CODE, $response->json('error.code'), "id {$id}");
+        }
     }
 
     public function test_mcp_poison_anywhere_in_a_result_taints_the_session(): void

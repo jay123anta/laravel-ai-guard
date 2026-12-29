@@ -104,6 +104,42 @@ class JsonSchemaValidatorTest extends TestCase
         }
     }
 
+    public function test_multiple_of_a_decimal_step_accepts_its_multiples(): void
+    {
+        // fmod(12.5, 0.01) is 0.00999…, not 0: 0.01 has no exact binary value, so a multiple that
+        // came out a hair under the step was refused
+        foreach ([[12.5, 0.01], [19.99, 0.01], [0.3, 0.1], [12345678901.23, 0.01], [1.5, 0.5], [10, 5], [-12.5, 0.01]] as [$value, $step]) {
+            $this->assertSame([], JsonSchemaValidator::validate($value, ['multipleOf' => $step]), "{$value} of {$step}");
+        }
+
+        // Positive controls: a value off the step is still refused, small or large
+        foreach ([[12.505, 0.01], [0.35, 0.1], [12345678901.235, 0.01], [7, 5], [1000000000.5, 1000000000], [-12.505, 0.01]] as [$value, $step]) {
+            $this->assertSame(["\$ must be a multiple of {$step}"], JsonSchemaValidator::validate($value, ['multipleOf' => $step]), "{$value} of {$step}");
+        }
+    }
+
+    public function test_a_number_json_cannot_hold_is_refused(): void
+    {
+        // json_decode('1e999') is INF. fmod(INF, x) is NAN, so a multipleOf rule passed it, and
+        // NAN fails no comparison, so it passed every bound. JSON has neither number
+        $this->assertSame(INF, json_decode('1e999'));
+        $schema = ['type' => 'object', 'properties' => [
+            'amount' => ['type' => 'number', 'multipleOf' => 0.01],
+            'count' => ['type' => 'number', 'minimum' => 0, 'maximum' => 10],
+        ]];
+
+        // Positive controls: finite numbers are checked as before
+        $this->assertSame([], JsonSchemaValidator::validate(['amount' => 12.5, 'count' => 3], $schema));
+        $this->assertSame(['$.amount must be a multiple of 0.01'], JsonSchemaValidator::validate(['amount' => 12.505], $schema));
+        $this->assertSame([], JsonSchemaValidator::validate(1e300, []));
+
+        foreach (['INF' => INF, '-INF' => -INF, 'NAN' => NAN] as $label => $number) {
+            $this->assertSame(['$.amount must be a finite number'], JsonSchemaValidator::validate(['amount' => $number], $schema), "amount {$label}");
+            $this->assertSame(['$.count must be a finite number'], JsonSchemaValidator::validate(['count' => $number], $schema), "count {$label}");
+            $this->assertSame(['$ must be a finite number'], JsonSchemaValidator::validate($number, []), "no rule {$label}");
+        }
+    }
+
     public function test_types_and_numeric_bounds(): void
     {
         $this->assertSame(['$.amount must be at most 500'], JsonSchemaValidator::validate(['to' => 'a@b.co', 'amount' => 9000], $this->schema()));

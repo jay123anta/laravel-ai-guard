@@ -47,6 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   The feed now refuses the bare tokens `Code`, `OpenAI` and `Electron`, which name everyday software rather than a crawler. A longer token with one of these words in it, such as `Claude-Code`, matches only that phrase and is kept. The check also runs when the saved file is read, so a file saved by an earlier version stops matching these on the next boot, without running the command again.
 
+- **A `max_tokens` past PHP's integer range broke the cost reservation on `ai-guard.llm` routes.** JSON `"max_tokens": 1e999` decodes to INF, and `1e30` is past the integer range too. The middleware cast the value to int: on PHP 8.5 that cast warns, Laravel turns the warning into an exception, and the request ended in a 500; on earlier PHP it read as 0 or a wrapped number, so the call reserved only `default_max_tokens` of output against the daily cost caps. It is now compared as a number and reserves the most, so with a cost cap set the call is refused like any `max_tokens` the cap cannot cover.
+
+- **A tool's argument `schema` let INF through and refused exact decimal multiples.** Both are in the validator behind `llm_guard.tools.policies.*.schema`:
+  - JSON `1e999` decodes to INF. `fmod(INF, x)` is NAN, so INF passed `multipleOf`; a NAN passed every bound. A number that is not finite is now refused as `must be a finite number`, since JSON has no such number.
+  - `multipleOf: 0.01` refused `12.5` and `19.99`. 0.01 has no exact binary value, so the remainder comes out a hair under the step instead of 0. The check now measures the distance to the nearest multiple, allowing for rounding, and a value off the step, such as `12.505`, is still refused.
+
+- **An MCP tool call refused with an `id` of `1e999` got a 500.** The `ai-guard.mcp` middleware echoed the id in its JSON-RPC error, and INF cannot be written as JSON. The call was still refused. An id that is not a string, a number or null is now answered with `id: null`, as JSON-RPC answers a request it cannot read.
+
+- **SIEM and OpenTelemetry exports from 4.1.0 reported the package version as 4.0.0**, as 3.0.1 had reported 3.0.0. A test now fails when `AuditExporter::VERSION` is not the newest release in this changelog.
+
 ## [4.1.0](https://github.com/jay123anta/laravel-ai-guard/compare/v4.0.0...v4.1.0) — 2026-12-29
 
 A minor release: everything new is off by default, and no migration or config change is needed. It adds trap memory to the honeypot and signatures for the ARTEX penetration-testing agent, closes a DNS-rebinding window in Web Bot Auth (only with `allow_any_agent` on), and stops the budget-store check from reading the cache on every request.

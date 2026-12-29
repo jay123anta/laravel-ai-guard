@@ -138,14 +138,19 @@ class LlmRouteMiddleware
      * The reply cap the client sent (max_tokens), when it is above the configured default. It
      * can only raise the cost reserved for the call: the app may not pass it on to the
      * provider, so a smaller value is not trusted to shrink the reservation.
+     *
+     * Compared as a float: JSON 1e999 decodes to INF, and casting a float past the integer range
+     * to int gives 0 or a wrapped number (a warning since PHP 8.5). Such a value reserves the most.
      */
     private function maxTokens(Request $request): ?int
     {
         $requested = $request->input('max_tokens');
 
-        return is_numeric($requested) && (int) $requested > $this->budget->defaultMaxTokens()
-            ? (int) $requested
-            : null;
+        if (! is_numeric($requested) || ! ((float) $requested > $this->budget->defaultMaxTokens())) {
+            return null;
+        }
+
+        return (float) $requested < PHP_INT_MAX ? (int) $requested : PHP_INT_MAX;
     }
 
     private function observeConversation(Request $request, string $text): array

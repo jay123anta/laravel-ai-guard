@@ -249,6 +249,13 @@ class McpGuardMiddleware
 
     private function rpcError(mixed $id, int $code, string $message, array $data = []): JsonResponse
     {
+        // A JSON-RPC id is a string, a number or null; any other is answered with null, as the
+        // spec answers a request it cannot read. JSON 1e999 decodes to INF, which json_encode()
+        // cannot write, so echoing it turned the refusal into a 500
+        if (! is_string($id) && ! is_int($id) && ! (is_float($id) && is_finite($id))) {
+            $id = null;
+        }
+
         $error = ['code' => $code, 'message' => $message];
         if ($data !== []) {
             $error['data'] = $data;

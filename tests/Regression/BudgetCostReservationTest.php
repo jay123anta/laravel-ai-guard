@@ -194,6 +194,38 @@ class BudgetCostReservationTest extends TestCase
     }
 
     /**
+     * A max_tokens past PHP's integer range, such as JSON 1e999 (decoded as INF), was cast to int.
+     * PHP 8.5 warns on that cast, so the request failed with a 500; older PHP read it as 0 or a
+     * wrapped number and reserved only the default. It is now refused like any max_tokens the
+     * cap cannot cover
+     */
+    public function test_a_max_tokens_past_the_integer_range_is_refused_like_any_too_large_one(): void
+    {
+        $this->budget(['global_cost_per_day' => null, 'tiers' => ['default' => [...self::NO_WINDOWS, 'cost_per_day' => 5.00]]]);
+        Route::post('/chat', fn () => response('ok'))->middleware('ai-guard.llm');
+
+        // Raw JSON, since json_encode() cannot write 1e999
+        $send = fn (string $maxTokens) => $this->call('POST', '/chat', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_ACCEPT' => 'application/json',
+        ], '{"message":"hello","max_tokens":'.$maxTokens.'}');
+
+        // Positive controls: the body's max_tokens is read, a call the cap covers ($0.06) is
+        // admitted, and one in range that it cannot cover ($30,000) is refused
+        $send('4000')->assertOk();
+        $send('2000000000')->assertStatus(429)->assertJson(['limit' => 'cost_per_day']);
+
+        foreach (['1e999', '1e30', '9.3e18', '"1e999"'] as $maxTokens) {
+            $response = $send($maxTokens);
+            $this->assertSame(429, $response->getStatusCode(), "max_tokens {$maxTokens}: ".$response->getContent());
+            $this->assertSame('cost_per_day', $response->json('limit'), "max_tokens {$maxTokens}");
+        }
+
+        // A negative one asks for nothing more than the default, and is admitted
+        $send('-1e999')->assertOk();
+    }
+
+    /**
      * Regression for AG-03 (a call that fails before the provider answers gives its reservation back)
      */
     public function test_a_failed_provider_call_releases_its_reservation(): void

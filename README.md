@@ -52,7 +52,7 @@ The other aliases are `ai-guard.llm` (routes that call a model), `ai-guard.agent
 
 ## What it does
 
-- **Bot detection.** User agents are matched against signatures grouped by purpose: AI training crawlers, AI search crawlers, AI agents fetching for a user, scrapers, vulnerability scanners, HTTP libraries, SEO tools and search engines. Each group has its own default score. At the default threshold, block mode stops training crawlers and only logs AI search crawlers and agents.
+- **Bot detection.** User agents are matched against signatures grouped by purpose: AI training crawlers, AI search crawlers, AI agents fetching for a user, scrapers, vulnerability scanners and AI agent attack frameworks, HTTP libraries, SEO tools and search engines. Each group has its own default score. At the default threshold, block mode stops training crawlers and only logs AI search crawlers and agents.
 - **Bot verification** (off by default). A claimed crawler is checked against Web Bot Auth signatures, the operator's published IP ranges, or forward-confirmed reverse DNS. An impersonator is logged as `spoofed_bot`.
 - **Prompt injection.** Weighted patterns run on the request's input values after de-obfuscation: Unicode folding, homoglyphs, leetspeak, letter spacing and encoded payloads. An optional ML provider (Lakera, HuggingFace, Ollama or your own endpoint) refines borderline scores; a Pangea driver is included but experimental.
 - **More request checks.** Honeypot routes (on by default; trap memory, which holds a trap hit against the client's address for a while, is off by default), robots.txt enforcement and request fingerprints (headers, JA4 and bot scores from your CDN, datacenter IPs), both off by default.
@@ -135,4 +135,4 @@ Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md). Do
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Additional AI crawler tokens can be imported from the [ai.robots.txt](https://github.com/ai-robots-txt/ai.robots.txt) project (MIT).
+MIT. See [LICENSE](LICENSE). Additional AI crawler tokens can be imported from the [ai.robots.txt](https://github.com/ai-robots-txt/ai.robots.txt) project (MIT). The AI agent attack framework user-agents come from ThreatDefence's [agentic-attack-detections](https://github.com/ThreatDefence/agentic-attack-detections) (MIT) and BLuef0x27's [artex-detection-kit](https://github.com/BLuef0x27/artex-detection-kit).

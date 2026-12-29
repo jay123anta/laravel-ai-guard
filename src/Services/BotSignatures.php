@@ -407,6 +407,14 @@ class BotSignatures
                     'bedrockbot',                  // Amazon Bedrock apps
                     'QualifiedBot', 'KlaviyoAIBot',
                     'norma/',                      // Norma agent framework's WebFetch tool (used by ARTEX)
+                    // AI coding agents run by a person; attack frameworks call them too (ThreatDefence
+                    // agentic-attack-detections). A framework's own token, in bad_bots, wins over these.
+                    'claude-cli',                  // Claude Code model requests
+                    'codex_cli_rs', 'codex_exec',  // OpenAI Codex CLI
+                    'opencode',                    // opencode (ARTEX's Norma imitates it)
+                    'QwenCode', 'KimiCLI',         // Qwen Code, Kimi CLI
+                    'agent-zero',                  // Agent Zero
+                    'mergen',                      // Mergen, an opencode fork for pentesting: a bare name other products use
                 ],
             ],
 
@@ -468,6 +476,7 @@ class BotSignatures
                     'ZenRows', 'ScrapingBee', 'ScraperAPI', 'Oxylabs', 'Crawlbase',
                     'WebScrapingAPI', 'ProxyCrawl', 'ScrapFly', 'ScrapeOps', 'Zyte',
                     'AutoScraper',
+                    'LocalScraper',                // KaliGPT's page reader
                 ],
             ],
 
@@ -490,6 +499,39 @@ class BotSignatures
                     'DomainCrawler', 'DomainStatsBot', 'BackDoorBot', 'Black Hole',
                     'Zeus', 'Siphon', 'Vacuum',
                     'ARTEX-Assessment',            // ARTEX autonomous pentest agent (opt-in assessment label)
+                    // AI agent attack frameworks, from crowd-sourced lists (ThreatDefence
+                    // agentic-attack-detections, BLuef0x27 artex-detection-kit) and the tools' source.
+                    // Tokens match whole words, so "artex" does not match "smartex" or "Cartex".
+                    'artex',                       // ARTEX builds: artex-pentest/1.0, ARTEX-worker/1.0, Mozilla/5.0 (ARTEX), artex-enrich/1.0
+                    'ArtExVerify', 'ArtexProbe',   // ARTEX, written as one word
+                    'antifox', 'scopeweaver',      // ARTEX forks
+                    'spa-api-recon', 'ReconProbe', // ARTEX recon spider; password-spray bursts
+                    'HexStrike',                   // HexStrike AI: HexStrike-HTTP-Framework/1.0, HexStrike-BrowserAgent/1.0
+                    'Compatible Exploit',          // HexStrike AI and NyxStrike: Mozilla/5.0 (Compatible Exploit)
+                    'NyxStrike', 'Security-HTTP-Framework', 'Security-BrowserAgent', 'commonhuman-core', // NyxStrike
+                    'CyberStrikeAI', 'PentAGI',
+                    'agentic-bug-hunter', 'waf-response-analyzer', 'Bug-Bounty-Research', // Agentic Bug Hunter
+                    'PensarBot', 'pensar-apex',    // Pensar Apex
+                    'ARIA-X', 'AutoPT',
+                    'blitzstrike', '(recon-agent)', // Blitz Strike: Mozilla/5.0 (recon-agent), not recon-agent/2.0
+                    'Clearwing',                   // Clearwing (Lazarus-AI)
+                    'CLPZ', 'clpzcode',
+                    'chainreactors', 'cyber-harness', // cyber-harness and AIScan, by their URL
+                    'Cybermes', 'dm-edge',         // Cybermes; Darkmoon's edge-proxy agent
+                    'Decepticon', 'Guardian-CLI',
+                    'HackerX',                     // KaliGPT
+                    'LazyOwn', 'LazyOwnRedTeam',
+                    'terminal assistant; public search', // Mitsu: Mitsu/0.1 (terminal assistant; public search)
+                    'numasec', 'NeuroSploit',
+                    'Nebula-Terminal', 'Nebula/3 knowledge-source', // Nebula
+                    'Intigriti-MCP',               // Pentest Agent Suite
+                    'pentest-ai', 'ptai-api-discovery', 'PentestCopilot',
+                    'pentest-harness', 'deepseek-harness', 'pentestcode', 'pentesterflow', 'pentestswarm',
+                    'vibe-pentest',                // vibe-pentest prompt packs
+                    'RAPTOR Security Scanner', 'gadievron/raptor', 'raptor-sca', 'raptor-nvd',
+                    'raptor-env-verify', 'raptor-container-evidence', 'raptor-uv-provenance', // RAPTOR
+                    'RedAmon', 'Vigilo-Greybox', 'Vigilo-Preflight', 'xalgorix',
+                    '0security', '@0/cli',         // 0security
                 ],
             ],
 

@@ -5,6 +5,26 @@ All notable changes to `jayanta/laravel-ai-guard` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Signatures for AI agent attack frameworks**, from lists defenders have collected: every user-agent that the tools send to target sites in ThreatDefence's [agentic-attack-detections](https://github.com/ThreatDefence/agentic-attack-detections) (MIT) and BLuef0x27's [artex-detection-kit](https://github.com/BLuef0x27/artex-detection-kit), plus strings read in the tools' own source. 73 tokens are added and none removed:
+  - **64 malicious bots (95)**, blocked at the default threshold, covering about 40 frameworks. Among them: ARTEX and its forks (`artex`, which covers every `artex-…` build such as `artex-pentest/1.0`, `ARTEX-worker/1.0`, `Mozilla/5.0 (ARTEX)` and `artex-enrich/1.0`, plus `ArtExVerify`, `ArtexProbe`, `antifox`, `scopeweaver`, `spa-api-recon`, `ReconProbe`), HexStrike AI (`HexStrike`, `Compatible Exploit`), NyxStrike, CyberStrikeAI, PentAGI, Agentic Bug Hunter, Clearwing, Decepticon, NeuroSploit, RAPTOR and RedAmon. The full list, with each token's framework, is in `src/Services/BotSignatures.php`.
+  - **8 user-triggered AI agents (60)**, logged and not blocked: the AI coding agents these frameworks drive, which people also use for real work. They are Claude Code (`claude-cli`), Codex CLI (`codex_cli_rs`, `codex_exec`), opencode, Qwen Code, Kimi CLI and Agent Zero. A framework's own token wins, so `codex_cli_rs/0.0.0 (clearwing)` is a malicious bot. Mergen (`mergen`), an opencode fork for pentesting, is here too rather than among the malicious bots: it sends its bare name, which other products also start their user-agents with, so it is logged rather than blocked.
+  - **1 scraper (85)**: `LocalScraper`, KaliGPT's page reader.
+
+  Tokens match whole words, so `artex` does not match `smartex` or `Cartex`. Two are matched only in the form the tool sends: Mitsu's `Mitsu/0.1 (terminal assistant; public search)` by its comment, so an app named Mitsu is not caught, and Blitz Strike's `Mozilla/5.0 (recon-agent)` with the brackets, so a reconciliation agent's `recon-agent/2.0` is not. User-agents a tool sends only to its own servers or to third parties are left out (such as OpenHack's `openhack`). Three more kinds of string from those lists are left out, because they would match people or other products:
+  - the browser user-agents some frameworks send;
+  - the legitimate SDKs and tools listed beside the frameworks (Boto3, Botocore, the OpenAI Agents SDK's `Agents/Python`, `azure-toolkit`);
+  - bare words that the lists say to match only as the whole header (`cyber`, `aiscan`, `pi/`, `nebula-chat`, `0/1.0`).
+
+  An operator can set any user-agent, so these catch the defaults only. 4.1.0 did not list `artex-enrich/1.0` or `ArtEx/1.0`, because the ARTEX source we read did not send them. They are listed now: AhnLab reports `artex-enrich/1.0` in live traffic, and an older ARTEX version sets it. To run one of these frameworks against your own site on purpose, put the testing machine's address in `false_positives.whitelist_ips`. Don't put its user-agent in `whitelist_user_agents`: anyone can copy a user-agent.
+
+  What changes for existing setups:
+  - `ai_crawlers.user_agents` still ignores tokens the signature database knows. If you listed `claude-cli`, `codex_cli_rs`, `codex_exec`, `opencode`, `QwenCode`, `KimiCLI`, `agent-zero`, `mergen` or `LocalScraper` there to score them 95, they now score by their category (60, or 85 for `LocalScraper`), and not at all if that category is in `disabled_categories`. To keep blocking the coding agents, set `bot_signatures.confidence` to `['ai_agents' => 90]`, which blocks every user-triggered AI agent.
+  - The coding agents now count as AI agents everywhere that category is used. On a route with `ai-guard.agents` (default policy `verified`) they get a 403, because they publish no addresses to verify them by. `bot_signatures.confidence` and `disabled_categories` apply to them. `ai-guard:robots-txt` writes a `Disallow` group for each of them, and with robots.txt enforcement on, a request from one of them to a disallowed path is blocked. `BotClassified` events now fire for all the new user-agents.
+
 ## [4.1.0](https://github.com/jay123anta/laravel-ai-guard/compare/v4.0.0...v4.1.0) — 2026-12-29
 
 A minor release: everything new is off by default, and no migration or config change is needed. It adds trap memory to the honeypot and signatures for the ARTEX penetration-testing agent, closes a DNS-rebinding window in Web Bot Auth (only with `allow_any_agent` on), and stops the budget-store check from reading the cache on every request.

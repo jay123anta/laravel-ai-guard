@@ -36,9 +36,9 @@ Request
 |----------|--------------------|-------------------------|
 | `ai_training` — collects content to train models (GPTBot, ClaudeBot, CCBot) | 95 | Yes |
 | `ai_search` — builds AI answer indexes (OAI-SearchBot, Claude-SearchBot, PerplexityBot) | 65 | No — logged |
-| `ai_agents` — live fetches for a user (ChatGPT-User, Claude-User, Perplexity-User, Google-Agent) | 60 | No — logged |
+| `ai_agents` — live fetches for a user (ChatGPT-User, Claude-User, Perplexity-User, Google-Agent) and AI coding agents (Claude Code, Codex CLI, opencode) | 60 | No — logged |
 | `scrapers` — headless browsers and scraping APIs (Puppeteer, Playwright, ScrapingBee, Zyte) | 85 | Yes |
-| `bad_bots` — vulnerability scanners (Nikto, sqlmap, nuclei, Masscan) | 95 | Yes |
+| `bad_bots` — vulnerability scanners (Nikto, sqlmap, nuclei, Masscan) and AI agent attack frameworks (ARTEX, HexStrike AI, CyberStrikeAI, PentAGI) | 95 | Yes |
 | `data_harvesters` — HTTP libraries (curl, python-requests, Go-http-client, PostmanRuntime) | 80 | Yes |
 | `seo_tools` (AhrefsBot, SemrushBot, MJ12bot) | 60 | No — logged |
 | `search_engines` (Googlebot, Bingbot, YandexBot) | 30 | Disabled |
@@ -54,6 +54,8 @@ Blocking training crawlers costs you nothing in AI answers; blocking AI search c
 ```
 
 Signatures match on word boundaries, and the strongest match wins — appending "Googlebot" to an attack tool's user-agent does not hide it. The v2 category name `ai_assistants` is still accepted and means `ai_search` + `ai_agents`.
+
+The AI agent attack frameworks come from lists defenders have collected: every user-agent that the tools send to target sites in ThreatDefence's [agentic-attack-detections](https://github.com/ThreatDefence/agentic-attack-detections) (MIT) and BLuef0x27's [artex-detection-kit](https://github.com/BLuef0x27/artex-detection-kit), plus strings read in the tools' own source. Some frameworks also send an ordinary browser user-agent, and an operator can set any user-agent, so these tokens catch the defaults only. Left out: the browser strings, the legitimate SDKs those lists name beside the frameworks (Boto3, the OpenAI Agents SDK), and bare words such as `cyber` or `aiscan`, which would match other products. For the same reason Mitsu is matched by its comment (`terminal assistant; public search`) and Blitz Strike by `(recon-agent)` with the brackets, so an iPhone app named Mitsu or a reconciliation agent's `recon-agent/2.0` is not caught. The AI coding agents the frameworks drive (Claude Code, Codex CLI, opencode, Qwen Code, Kimi CLI, Agent Zero) are `ai_agents`, because people use them for real work; a framework's own token wins, so `codex_cli_rs/0.0.0 (clearwing)` is a `bad_bots` match. Mergen, an opencode fork for pentesting, is `ai_agents` too, because other products start their user-agents with its bare name `mergen`. If you run one of these frameworks against your own site on purpose, add the testing machine's address to `false_positives.whitelist_ips` rather than its user-agent to `whitelist_user_agents`, which anyone can copy.
 
 New AI crawlers appear every month. `php artisan ai-guard:update-signatures` adds the tokens from the community [ai.robots.txt](https://github.com/ai-robots-txt/ai.robots.txt) list (MIT) that the built-in database lacks, sorted by purpose. Nothing is fetched unless you run it — schedule it weekly if you like:
 

@@ -18,7 +18,7 @@ class AuditExporter
 {
     // The newest release in CHANGELOG.md, sent with every export: a release changes both
     // (ExportVersionTest)
-    public const VERSION = '4.1.0';
+    public const VERSION = '4.2.0';
 
     // Events held for one flush before the rest are dropped (ai-guard.audit.max_buffered)
     public const MAX_BUFFERED = 500;

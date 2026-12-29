@@ -5,7 +5,9 @@ All notable changes to `jayanta/laravel-ai-guard` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [4.2.0](https://github.com/jay123anta/laravel-ai-guard/compare/v4.1.0...v4.2.0) — 2026-12-29
+
+A minor release: no migration or config change is needed. It adds signatures and honeypot checks for AI agent attack frameworks. They are on by default, so in `block` mode they refuse requests that 4.1 let through: see [UPGRADE.md](UPGRADE.md). It also fixes `ai-guard:update-signatures`, which caught VS Code and the OpenAI SDKs, a 500 on PHP 8.5 from a `max_tokens` of `1e999`, two bugs in tool argument schemas, and the version that exports report. CI now runs on PHP 8.5, MariaDB 11.8 and PostgreSQL 15 to 19.
 
 ### Added
 

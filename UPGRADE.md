@@ -1,5 +1,19 @@
 # Upgrading
 
+## From 4.1 to 4.2
+
+4.2 is a minor release: no migration or config change is needed. Run `composer update jayanta/laravel-ai-guard` (a `^4.0` constraint already allows 4.2). The full list of changes is in [CHANGELOG.md](CHANGELOG.md).
+
+- **New, on by default:** signatures for AI agent attack frameworks, and honeypot checks for what these frameworks send: probe strings in the URL (`honeypot.probe_markers`), probe headers (`honeypot.probe_headers`), and 10 AI assistant files as trap paths, such as `/.claude/settings.json` and `/.mcp.json`. The 64 framework signatures score 95 and every honeypot hit scores 100, so in `block` mode these requests are now refused; in `log_only` they are logged.
+  - To run one of these tools against your own site, put the testing machine's address in `false_positives.whitelist_ips`.
+  - On a site that writes about these tools, a page slug or a search can carry a probe marker: narrow `honeypot.probe_markers`, or set it to `[]`.
+  - If you set your own `honeypot.trap_paths`, the new paths are not added to it.
+- **New, off by default:** `honeypot.unsigned_jwt`, which flags a JWT with `alg: none` in the URL or the `Authorization` header.
+- **Changed:** Claude Code (`claude-cli`), Codex CLI, opencode, Qwen Code, Kimi CLI, Agent Zero and Mergen are now user-triggered AI agents (60): logged, not blocked. On a route with `ai-guard.agents` (default policy `verified`) they get a 403, and `ai-guard:robots-txt` writes a `Disallow` group for each. If you listed them in `ai_crawlers.user_agents` to score them 95, they now score 60. To keep blocking them, set `bot_signatures.confidence` to `['ai_agents' => 90]`, which blocks every user-triggered AI agent.
+- **Changed:** `ai-guard:update-signatures` refuses the bare tokens `Code`, `OpenAI` and `Electron`, also in a file saved by an earlier version, so VS Code and the OpenAI SDKs stop matching on the next boot.
+- **Changed, only with a tool `schema`:** a number that is not finite (JSON `1e999`) is refused, and `multipleOf` with a decimal step accepts exact multiples it used to refuse, such as `12.5` for `0.01`.
+- **Changed, for SIEM and OpenTelemetry consumers:** exports report the version as 4.2.0. 4.1.0 reported 4.0.0.
+
 ## From 4.0 to 4.1
 
 4.1 is a minor release: nothing needs to change. Run `composer update jayanta/laravel-ai-guard` (a `^4.0` constraint already allows 4.1). The full list of changes is in [CHANGELOG.md](CHANGELOG.md).

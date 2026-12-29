@@ -9,7 +9,7 @@ It starts in `log_only` mode: detections are logged, and nothing is blocked unti
 ## Requirements
 
 - PHP `^8.1` and Laravel 10, 11, 12 or 13 (`illuminate/*` `^10.0|^11.0|^12.0|^13.0`). Each Laravel version's own PHP minimum applies.
-- A database for the threat log. CI runs the tests on SQLite, and the Feature and Regression suites on MySQL 8.4 and PostgreSQL 16.
+- A database for the threat log. CI runs the tests on SQLite, and the Feature and Regression suites on MySQL 8.4, MariaDB 11.8 and PostgreSQL 15 to 19.
 - Optional: `ext-intl`, `ext-sodium` and `ext-dom` are used when present, with built-in fallbacks otherwise. The laravel/ai integration needs [laravel/ai](https://github.com/laravel/ai) (PHP 8.3+, Laravel 12+).
 
 ## Install

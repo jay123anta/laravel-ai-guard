@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   For either list, `[]` turns it off and your own list replaces the built-in one. Any other value, or a list with no non-blank string in it (such as `['']` from an unset env list), keeps the built-in list, with a warning in the log once per process. Left out: the tools' traffic to their own servers (C2 beacons, model APIs, loopback consoles), which never reaches your app, and markers short or common enough to turn up in a random token or a real URL. What changes for existing setups: with the honeypot on (the default), requests carrying these markers or headers are logged, and blocked in `block` mode. Markers are matched anywhere in the URL, so on a site that writes about these tools a page slug or a search can carry one; narrow `probe_markers` there, or set it to `[]`. If you set your own `honeypot.trap_paths`, the new AI assistant paths are not added to it.
 
+- CI covers newer PHP and databases:
+  - the suite on PHP 8.5 (Laravel 12 and 13), and on PHP 8.6 (Laravel 13) in a job that reports a failure without failing the run, until Laravel supports PHP 8.6;
+  - the Feature and Regression suites on MariaDB 11.8, including the statement timeout for model-written SQL, which uses MariaDB's `max_statement_time` and had not run on a real MariaDB server before;
+  - the same suites on PostgreSQL 15, 16, 17, 18 and 19, where only 16 ran before;
+  - the Redis tests on Redis 7 and 8.
+
 ### Fixed
 
 - **`ai-guard:update-signatures` caught everyday software.** The ai.robots.txt list holds `Code` (under AI Coding Agents) and `OpenAI`. Both passed the feed's checks, and a token is matched as a word anywhere in the user-agent, so:

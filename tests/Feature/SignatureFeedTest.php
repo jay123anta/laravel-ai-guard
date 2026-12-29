@@ -73,6 +73,40 @@ class SignatureFeedTest extends TestCase
         $this->assertNull(BotSignatures::findBot($chrome));
     }
 
+    public function test_a_feed_entry_that_names_everyday_software_is_refused(): void
+    {
+        // As the live ai.robots.txt list had them on 2026-12-29: "Code" and "Claude-Code" under
+        // AI Coding Agents, "OpenAI" with its function unclear
+        $feed = (string) json_encode([
+            'Code' => ['function' => 'AI Coding Agents'],
+            'Claude-Code' => ['function' => 'AI Coding Agents'],
+            'Cursor' => ['function' => 'AI Coding Agents'],
+            'OpenAI' => ['function' => 'Unclear at this time.'],
+            'Electron' => ['function' => 'AI Agents'],
+        ]);
+
+        $parsed = SignatureFeed::parse($feed);
+        $this->assertSame(['Claude-Code', 'Cursor'], $parsed['ai_agents']);
+        $this->assertSame([], $parsed['ai_training']);
+
+        // The same when an older version saved them, in another case or with a trailing space
+        SignatureFeed::save($this->path, ['ai_training' => ['OPENAI'], 'ai_search' => [], 'ai_agents' => ['Code ', 'Cursor']], 'test');
+        $this->assertSame([], SignatureFeed::load($this->path)['ai_training']);
+        $this->assertSame(['Cursor'], SignatureFeed::load($this->path)['ai_agents']);
+
+        BotSignatures::loadFeed($this->path);
+
+        // VS Code's own user-agent, and the OpenAI SDKs, which call any OpenAI-compatible API
+        $this->assertNull(BotSignatures::findBot('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Code/1.96.2 Chrome/128.0.6613.186 Electron/32.2.6 Safari/537.36'));
+        $this->assertNull(BotSignatures::findBot('OpenAI/Python 1.54.0'));
+        $this->assertNull(BotSignatures::findBot('OpenAI/JS 4.73.0'));
+
+        // Positive control: the usable saved token did load
+        $cursor = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Cursor/0.45.14 Chrome/128.0.6613.186 Electron/32.2.6 Safari/537.36';
+        $this->assertSame('Cursor', BotSignatures::findBot($cursor)['matched_bot'] ?? null);
+        $this->assertFalse(BotSignatures::isBuiltInToken('Cursor'));
+    }
+
     public function test_update_signatures_adds_new_tokens_to_detection_and_robots_txt(): void
     {
         Http::fake([SignatureFeed::DEFAULT_URL => Http::response($this->feed())]);

@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   For either list, `[]` turns it off and your own list replaces the built-in one. Any other value, or a list with no non-blank string in it (such as `['']` from an unset env list), keeps the built-in list, with a warning in the log once per process. Left out: the tools' traffic to their own servers (C2 beacons, model APIs, loopback consoles), which never reaches your app, and markers short or common enough to turn up in a random token or a real URL. What changes for existing setups: with the honeypot on (the default), requests carrying these markers or headers are logged, and blocked in `block` mode. Markers are matched anywhere in the URL, so on a site that writes about these tools a page slug or a search can carry one; narrow `probe_markers` there, or set it to `[]`. If you set your own `honeypot.trap_paths`, the new AI assistant paths are not added to it.
 
+### Fixed
+
+- **`ai-guard:update-signatures` caught everyday software.** The ai.robots.txt list holds `Code` (under AI Coding Agents) and `OpenAI`. Both passed the feed's checks, and a token is matched as a word anywhere in the user-agent, so:
+  - VS Code's own user-agent (`… Code/1.96.2 Chrome/… Electron/…`) became a user-triggered AI agent: logged, and refused on routes with `ai-guard.agents`;
+  - the OpenAI SDKs (`OpenAI/Python 1.54.0`, `OpenAI/JS 4.73.0`) became an AI training crawler (95), blocked in `block` mode. That hits any app that serves an OpenAI-compatible API, because its clients use these SDKs.
+
+  The feed now refuses the bare tokens `Code`, `OpenAI` and `Electron`, which name everyday software rather than a crawler. A longer token with one of these words in it, such as `Claude-Code`, matches only that phrase and is kept. The check also runs when the saved file is read, so a file saved by an earlier version stops matching these on the next boot, without running the command again.
+
 ## [4.1.0](https://github.com/jay123anta/laravel-ai-guard/compare/v4.0.0...v4.1.0) — 2026-12-29
 
 A minor release: everything new is off by default, and no migration or config change is needed. It adds trap memory to the honeypot and signatures for the ARTEX penetration-testing agent, closes a DNS-rebinding window in Web Bot Auth (only with `allow_any_agent` on), and stops the budget-store check from reading the cache on every request.

@@ -21,6 +21,12 @@ final class SignatureFeed
         'khtml', 'like', 'mobile', 'version', 'bot', 'crawler', 'spider', 'agent', 'http', 'https', 'www',
     ];
 
+    // Whole tokens that name everyday software rather than a crawler: VS Code's user-agent carries
+    // "Code/1.96.2", the OpenAI SDKs send "OpenAI/Python" to any OpenAI-compatible API, and every
+    // Electron app carries "Electron/". A longer token with one of these words in it, such as
+    // "Claude-Code", only matches that phrase and is kept.
+    private const DENIED_TOKENS = ['code', 'openai', 'electron'];
+
     private const MAX_TOKENS = 2000;
 
     /**
@@ -52,12 +58,17 @@ final class SignatureFeed
 
     /**
      * A token is matched against every User-Agent header, so one that names a browser, an
-     * engine, or a word every agent carries would block the whole web. Length and shape are
-     * limited too: tokens become User-agent lines and regex alternatives.
+     * engine, or a word every agent carries would block the whole web, and one that names
+     * everyday software would catch its users. Length and shape are limited too: tokens become
+     * User-agent lines and regex alternatives.
      */
     public static function isUsableToken(string $token): bool
     {
         if (! preg_match('/^[A-Za-z0-9][A-Za-z0-9 ._\/-]{2,79}$/', $token)) {
+            return false;
+        }
+
+        if (in_array(strtolower(trim($token)), self::DENIED_TOKENS, true)) {
             return false;
         }
 

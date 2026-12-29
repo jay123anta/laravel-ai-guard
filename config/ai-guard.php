@@ -284,6 +284,20 @@ return [
         // Override with your own paths, or leave null to use defaults
         'trap_paths' => null,
 
+        // Probe markers: strings AI agent attack tools put in the URL to learn how a site answers
+        // (soft-404 paths such as /zzz-nonexistent-xyz123, reflection values, CRLF payloads).
+        // Matched in the decoded path and query, ignoring case; a hit scores 100 like a trap path.
+        // null = the built-in list, [] = off, or your own list of strings.
+        'probe_markers' => null,
+
+        // Probe headers: request headers those tools send (X-NeuroSploit-Scan, X-ARTX-KEY, ...).
+        // null = the built-in list, [] = off, or your own list of header names.
+        'probe_headers' => null,
+
+        // An unsigned JWT ("alg": "none") in the URL or the Authorization header scores 100.
+        // Off by default: it flags anyone who sends one, and some apps accept unsigned tokens.
+        'unsigned_jwt' => false,
+
         // Trap memory. After a request to a trap path, every request from the same address counts
         // as a trap hit for this many minutes: blocked in block mode, logged in log_only. The time
         // runs from the latest trap hit. null = off (the default). A whole number from 1 to 525600.

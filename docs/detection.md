@@ -9,7 +9,7 @@ Every request passes through this pipeline:
 ```
 Request
   1. Whitelist check          → skip if IP/UA whitelisted
-  2. Honeypot trap check      → instant 100 confidence
+  2. Honeypot trap check      → trap paths, probe markers and headers: instant 100 confidence
   3. Bot signature detection  → signatures grouped by purpose, highest-confidence match wins
      a. Bot verification      → Web Bot Auth / IP ranges / reverse DNS (opt-in) → spoofed_bot
      b. robots.txt check      → boost confidence if a Disallow rule is ignored
@@ -124,13 +124,28 @@ No Google crawler (Googlebot, GoogleOther, Google-InspectionTool: any rule whose
 'honeypot' => [
     'enabled' => true,
     'trap_paths' => null,  // null = use default trap paths, or provide your own array
+    'probe_markers' => null,  // null = built-in list, [] = off, or your own strings
+    'probe_headers' => null,  // null = built-in list, [] = off, or your own header names
+    'unsigned_jwt' => false,  // flag "alg": "none" tokens in the URL or Authorization header
     'block_minutes' => null,  // trap memory: null = off, or minutes from 1 to 525600
 ],
 ```
 
-Paths real users never visit — `/admin-backup`, `/wp-admin`, `/wp-login.php`, `/.env`, `/.git/config`, `/.aws/credentials`, `/phpinfo.php`, `/api/v1/users.json`, `/backup.sql`, and more. Any request to one scores 100.
+Paths real users never visit — `/admin-backup`, `/wp-admin`, `/wp-login.php`, `/.env`, `/.git/config`, `/.aws/credentials`, `/phpinfo.php`, `/api/v1/users.json`, `/backup.sql`, and more. Any request to one scores 100. The list includes the files AI coding assistants keep in a project folder, which scanners now ask web servers for: Claude Code's `/.claude/.credentials.json` (its OAuth tokens), `/.claude/settings.json` and `/.claude/settings.local.json`, and the MCP client configuration of Claude Code, Cursor and VS Code (`/.mcp.json`, `/.claude/mcp.json`, `/.cursor/mcp.json`, `/.vscode/mcp.json` and others). A request for one at the web root is a trap hit. If one of these files is really there, a blocked request does not make it safe: remove it and rotate what it holds.
 
 > **Note:** Honeypot paths are checked against the request path exactly, ignoring case. If your app has a real route at any of these paths, override `trap_paths` with your own array to avoid conflicts.
+
+### Probe markers and headers
+
+AI agent attack frameworks send requests that no real client sends. Before fuzzing a site they request a page that cannot exist, to learn what "not found" looks like (ARTEX's `/zzz-nonexistent-xyz123`, NeuroSploit's `/nrsplt_baseline_404_check_9x7`, numasec's `/numasec_404_check_<time>`). They put fixed values in parameters to see whether the page reflects them (HexStrike AI's `hexstrikeXSSTest123`), and send CRLF payloads and their own headers (`X-NeuroSploit-Scan`). A request that carries a probe marker in its path or query, or one of the probe headers, is a honeypot hit: it scores 100 and is logged as `honeypot_trap`, with `threat_source` `probe_marker` or `probe_header` and the marker or header in `matched_pattern`. With trap memory on, the address is remembered as for a trap path.
+
+The built-in lists come from what defenders have collected: ThreatDefence's [agentic-attack-detections](https://github.com/ThreatDefence/agentic-attack-detections) (MIT) and BLuef0x27's [artex-detection-kit](https://github.com/BLuef0x27/artex-detection-kit). They cover ARTEX, HexStrike AI, NyxStrike, CyberStrikeAI, NeuroSploit, numasec, pentest-ai, RAPTOR, Blitz Strike, Darkmoon, Agentic Bug Hunter, Pentest Agent Suite, Xalgorix and the CLPZ kit. Only what the tools send to target sites is listed; their traffic to their own servers never reaches your app. Markers are matched in the URL-decoded path and query, ignoring case, and each one is long or unusual enough not to turn up by chance in a random token. They are matched anywhere in the URL, though, so on a site that writes about these tools a page slug or a search can carry one, such as `/blog/stingxss_-payloads-explained` or `?q=<xssTest123>`. In `block` mode that reader gets a 403, and with trap memory on their address is held. On such a site, set `probe_markers` to a narrower list or to `[]`. Header names are matched exactly, ignoring case.
+
+`probe_markers` and `probe_headers` take your own lists in place of the built-in ones, and `[]` turns either off. A value that is not `null` or a list, or a list with no non-blank string in it (such as `['']` from an unset env list), keeps the built-in list, with a warning in the log once per process.
+
+### Unsigned JWTs
+
+`unsigned_jwt` (off by default) flags a JWT whose header says `"alg": "none"`, in any case, in the URL or the `Authorization` header. Attack frameworks spray one across login and SSO routes to see whether the app skips the signature check. The header is decoded, so a token with other fields first or with spaces in its JSON is found too. The first 50 token-shaped strings in the URL and in the header are checked. It scores 100 and is logged as `honeypot_trap` with `threat_source` `unsigned_jwt`. It flags anyone who sends such a token, so keep it off if one of your clients sends unsigned tokens by design.
 
 ### Trap memory
 
@@ -143,6 +158,7 @@ Before you turn it on:
 - **Clients that share an address share the memory.** Behind an office network, a school or a mobile carrier's NAT, one client requesting a trap blocks the others for `block_minutes`. Start in `log_only` with a short time, such as 15 to 60 minutes, and look at what it would have blocked.
 - **The address is `$request->ip()`.** Behind a load balancer or CDN, set up Laravel's `TrustProxies`. Without it every client has the proxy's address, and one trap hit blocks everyone.
 - **Review the trap paths.** A path that your own monitoring, a partner or a tool you use requests would block it, and everything else from its address.
+- **Another site can make a visitor's browser request a trap.** An image on any page that points at `/.env`, or at a URL with a probe marker, sends that request from the visitor's address, and trap memory then blocks the visitor. Keep `block_minutes` short, or leave trap memory off if your visitors could be singled out this way.
 - **It reads the cache on every request the middleware sees**, and writes once per trap hit. Use Redis or Memcached on busy apps. A cache error lets the request through, and the trap hit itself is still reported.
 
 ## Response Scanning

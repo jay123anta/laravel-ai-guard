@@ -37,8 +37,11 @@ Every key in `config/ai-guard.php`, with its default. The comments in that file 
 | `bot_signatures.feed.enabled` | `true` | Load the tokens saved by `ai-guard:update-signatures` |
 | `bot_signatures.feed.url` | `'https://raw.githubusercontent.com/ai-robots-txt/ai.robots.txt/main/robots.json'` | Where that command reads the ai.robots.txt list |
 | `bot_signatures.feed.path` | `null` | Where the tokens are saved (`null`: `storage/app/ai-guard/bot-signatures.json`) |
-| `honeypot.enabled` | `true` | Score 100 for a request to a trap path |
+| `honeypot.enabled` | `true` | Score 100 for a request to a trap path, or one carrying a probe marker or probe header |
 | `honeypot.trap_paths` | `null` | Your own list, replacing the defaults (`null`: the built-in list) |
+| `honeypot.probe_markers` | `null` | Strings AI agent attack tools put in the URL, matched in the decoded path and query, ignoring case (`null`: the built-in list, `[]`: off). See [detection.md](detection.md#probe-markers-and-headers) |
+| `honeypot.probe_headers` | `null` | Request headers those tools send (`null`: the built-in list, `[]`: off) |
+| `honeypot.unsigned_jwt` | `false` | Score 100 for an unsigned JWT (`"alg": "none"`) in the URL or the Authorization header. See [detection.md](detection.md#unsigned-jwts) |
 | `honeypot.block_minutes` | `null` | Trap memory: after a trap hit, requests from the same address count as trap hits for this many minutes, from 1 to 525600 (`null`: off). See [detection.md](detection.md#trap-memory) |
 | `robots_txt.enabled` | `false` | Raise a bot's score when it requests a path robots.txt disallows |
 | `robots_txt.confidence_boost` | `30` | Points added for that |
